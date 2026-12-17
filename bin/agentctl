@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""agentctl — Zero-dependency multi-agent config compiler, doctor, and session handoff CLI."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+KIT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(KIT_ROOT / "lib"))
+
+from agentkit.doctor import run_doctor, run_privacy_check  # noqa: E402
+from agentkit.handoff import SUPPORTED_SOURCES, generate_handoff  # noqa: E402
+from agentkit.sync_mcp import (  # noqa: E402
+    align_repo_rules,
+    mcp_status,
+    mcp_toggle,
+    memory_link_entry,
+    purge_auth,
+    sync_all,
+)
+
+
+def resolve_local_dir(home: Path, explicit: str | None) -> Path:
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    env_dir = os.environ.get("AGENT_KIT_LOCAL_DIR")
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    return home / ".config" / "agent-kit" / "local"
+
+
+def main(argv: list[str] | None = None) -> int:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--target", default=argparse.SUPPRESS, help="Target HOME directory (defaults to current $HOME)")
+    common.add_argument("--local-dir", default=argparse.SUPPRESS, help="Optional local private overlay directory (defaults to ~/.config/agent-kit/local)")
+
+    ap = argparse.ArgumentParser(prog="agentctl", parents=[common], description="Unified multi-agent config sync, doctor, and handoff tool")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_sync = sub.add_parser("sync", parents=[common], help="Compile and sync rules, skills, global gitignore, and MCP configs")
+    p_sync.add_argument("--role", help="Host role profile (dev-primary, macos, k8s-ops, sandbox, office-vm, inference)")
+    p_sync.add_argument("--reset-mcp", action="store_true", help="Reset per-CLI manual MCP toggles back to role defaults")
+    p_sync.add_argument("--adopt", action="store_true", help="Adopt pre-existing unmanaged Codex [mcp_servers.*] tables")
+    p_sync.add_argument("--force-claude", action="store_true", help="Update ~/.claude.json even if a claude process is running")
+    p_sync.add_argument("--opencode-major", type=int, choices=[1, 2], help="Override detected OpenCode major version")
+    p_sync.add_argument("--dry-run", action="store_true")
+    p_sync.add_argument("--json", action="store_true")
+
+    p_doc = sub.add_parser("doctor", parents=[common], help="Run 6 role-aware environment health checks")
+    p_doc.add_argument("--role", help="Host role profile override")
+    p_doc.add_argument("--json", action="store_true")
+
+    p_ho = sub.add_parser("handoff", parents=[common], help="Extract a secret-masked HANDOFF.md brief from a local agent session")
+    p_ho.add_argument("--from", dest="source", choices=SUPPORTED_SOURCES, required=True)
+    p_ho.add_argument("prefix", nargs="?", help="Optional session ID prefix")
+    p_ho.add_argument("--cwd", default=".", help="Project/worktree directory (default: current directory)")
+    p_ho.add_argument("-o", "--output", help="Output Markdown file path (0600)")
+    p_ho.add_argument("--any-cwd", action="store_true", help="Allow falling back to latest session outside --cwd")
+    p_ho.add_argument("--summarize", action="store_true", help="Condense via optional OpenAI-compatible endpoint in handoff-llm.env")
+    p_ho.add_argument("--json", action="store_true")
+
+    p_mcp = sub.add_parser("mcp", parents=[common], help="List or toggle managed MCP servers for one CLI or all CLIs")
+    mcp_sub = p_mcp.add_subparsers(dest="mcp_cmd", required=True)
+    p_ml = mcp_sub.add_parser("list", aliases=["status"], parents=[common], help="Show enabled/disabled status across CLIs")
+    p_ml.add_argument("--json", action="store_true")
+    for act in ("enable", "disable"):
+        pm = mcp_sub.add_parser(act, parents=[common], help=f"{act.capitalize()} a managed MCP server")
+        pm.add_argument("server")
+        pm.add_argument("--agent", default="all", choices=["all", "agy", "claude", "codex", "opencode", "pi", "zah"])
+        pm.add_argument("--force-claude", action="store_true")
+
+    p_mem = sub.add_parser("memory", parents=[common], help="Manage shared memory index files safely under file lock")
+    mem_sub = p_mem.add_subparsers(dest="mem_cmd", required=True)
+    p_mlink = mem_sub.add_parser("link", parents=[common], help="Append a bullet link to MEMORY.md or index-*.md under flock")
+    p_mlink.add_argument("--file", required=True, help="Target index markdown file")
+    p_mlink.add_argument("--entry", required=True, help="Markdown bullet line")
+
+    p_align = sub.add_parser("align-repo", parents=[common], help="Create relative symlink AGENTS.md -> CLAUDE.md after checking rule parity")
+    p_align.add_argument("repo_dir")
+    p_align.add_argument("--force", action="store_true")
+    p_align.add_argument("--dry-run", action="store_true")
+
+    p_purge = sub.add_parser("purge-auth", parents=[common], help="List or remove local agent credentials before sharing/reclaiming a host")
+    p_purge.add_argument("--yes", action="store_true", help="Actually delete listed credential & handoff files")
+
+    p_priv = sub.add_parser("privacy-check", parents=[common], help="Scan tracked repository files for secrets, private IPs, or deny-listed terms")
+    p_priv.add_argument("--repo", default=str(KIT_ROOT))
+
+    args = ap.parse_args(argv)
+    target_arg = getattr(args, "target", None)
+    local_arg = getattr(args, "local_dir", None)
+    home = Path(target_arg).expanduser().resolve() if target_arg else Path.home()
+    local_dir = resolve_local_dir(home, local_arg)
+
+    try:
+        if args.cmd == "sync":
+            rep = sync_all(
+                KIT_ROOT,
+                home=home,
+                local_dir=local_dir,
+                role=args.role,
+                reset_mcp=args.reset_mcp,
+                adopt=args.adopt,
+                force_claude=args.force_claude,
+                opencode_major=args.opencode_major,
+                dry_run=args.dry_run,
+            )
+            if args.json:
+                print(json.dumps(rep, ensure_ascii=False, indent=2))
+            else:
+                mode_lbl = " (dry-run)" if args.dry_run else ""
+                print(f"[agentctl sync]{mode_lbl} role={rep['role']} target={rep['target']} updated={len(rep['updated'])} file(s)")
+                for u in rep["updated"]:
+                    print(f"  + {u}")
+                for w in rep["warnings"]:
+                    print(f"  ! {w}", file=sys.stderr)
+            return 0
+
+        if args.cmd == "doctor":
+            res = run_doctor(KIT_ROOT, home=home, local_dir=local_dir, role=args.role)
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                print(f"[agentctl doctor] role={res['role']} overall={'PASS' if res['ok'] else 'FAIL'}")
+                icons = {"ok": "OK  ", "warn": "WARN", "fail": "FAIL"}
+                for c in res["checks"]:
+                    print(f"  [{icons.get(c['status'], c['status'])}] {c['name']}: {c['detail']}")
+            return 0 if res["ok"] else 1
+
+        if args.cmd == "handoff":
+            if args.output:
+                raw_out = Path(args.output).expanduser()
+                out_p: Path | None = raw_out.parent.resolve() / raw_out.name
+            else:
+                out_p = None
+            res = generate_handoff(
+                source=args.source,
+                home=home,
+                cwd=Path(args.cwd).expanduser().resolve(),
+                prefix=args.prefix,
+                out_path=out_p,
+                summarize=args.summarize,
+                any_cwd=args.any_cwd,
+            )
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                print(f"[agentctl handoff] {res['source']}:{res['session_id']} -> {res['output']} ({res['mode']})")
+            return 0
+
+        if args.cmd == "mcp":
+            if args.mcp_cmd in ("list", "status"):
+                st = mcp_status(KIT_ROOT, home, local_dir)
+                if args.json:
+                    print(json.dumps(st, indent=2))
+                else:
+                    for srv, amap in st.items():
+                        summary = ", ".join(f"{k}={'on' if v else 'off'}" for k, v in sorted(amap.items()))
+                        print(f"  {srv:14s} {summary}")
+                return 0
+            en = args.mcp_cmd == "enable"
+            changed = mcp_toggle(
+                KIT_ROOT,
+                home,
+                local_dir,
+                args.server,
+                enable=en,
+                target_agent=args.agent,
+                force_claude=args.force_claude,
+            )
+            print(f"[agentctl mcp {args.mcp_cmd}] server={args.server} agent={args.agent} updated={changed}")
+            return 0
+
+        if args.cmd == "memory":
+            msg = memory_link_entry(Path(args.file).expanduser().resolve(), args.entry)
+            print(f"[agentctl memory link] {msg}")
+            return 0
+
+        if args.cmd == "align-repo":
+            msg = align_repo_rules(Path(args.repo_dir).expanduser().resolve(), force=args.force, dry_run=args.dry_run)
+            print(f"[agentctl align-repo] {msg}")
+            return 0
+
+        if args.cmd == "purge-auth":
+            found = purge_auth(home, yes=args.yes)
+            action = "Deleted" if args.yes else "Would delete (pass --yes to confirm)"
+            print(f"[agentctl purge-auth] {action} {len(found)} path(s):")
+            for p in found:
+                print(f"  - {p}")
+            return 0
+
+        if args.cmd == "privacy-check":
+            issues = run_privacy_check(Path(args.repo).expanduser().resolve(), local_dir)
+            if issues:
+                print(f"[agentctl privacy-check] FAILED ({len(issues)} issue(s)):", file=sys.stderr)
+                for i in issues:
+                    print(f"  - {i}", file=sys.stderr)
+                return 1
+            print("[agentctl privacy-check] OK (0 secrets, 0 private IPs, 0 hardcoded user paths, 0 deny-list hits)")
+            return 0
+
+    except Exception as exc:
+        print(f"[agentctl] Error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

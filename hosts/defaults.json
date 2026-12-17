@@ -1,0 +1,22 @@
+{
+  "role": "dev-primary",
+  "agents": [
+    "claude",
+    "agy",
+    "codex",
+    "opencode",
+    "pi",
+    "zah"
+  ],
+  "no_proxy_base": "localhost,127.0.0.1",
+  "no_proxy_extra": "",
+  "require_no_proxy": false,
+  "cache_root": "",
+  "check_go_cache": false,
+  "required_bins": [
+    "git",
+    "python3"
+  ],
+  "min_node_major": 0,
+  "workspace_dirs": []
+}

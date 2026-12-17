@@ -1,0 +1,4 @@
+{
+  "description": "Catalog of external or self-updating skills installed outside ~/.agent-kit/skills/ and linked into ~/.agents/skills/.",
+  "skills": []
+}

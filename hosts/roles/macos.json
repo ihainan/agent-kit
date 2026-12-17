@@ -1,0 +1,12 @@
+{
+  "role": "macos",
+  "require_no_proxy": false,
+  "check_go_cache": false,
+  "required_bins": [
+    "git",
+    "python3",
+    "node",
+    "npx"
+  ],
+  "min_node_major": 20
+}

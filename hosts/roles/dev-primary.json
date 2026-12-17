@@ -1,0 +1,12 @@
+{
+  "role": "dev-primary",
+  "require_no_proxy": true,
+  "check_go_cache": true,
+  "required_bins": [
+    "git",
+    "python3",
+    "node",
+    "npx"
+  ],
+  "min_node_major": 22
+}

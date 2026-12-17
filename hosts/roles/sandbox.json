@@ -1,0 +1,10 @@
+{
+  "role": "sandbox",
+  "require_no_proxy": false,
+  "check_go_cache": false,
+  "required_bins": [
+    "git",
+    "python3"
+  ],
+  "min_node_major": 0
+}

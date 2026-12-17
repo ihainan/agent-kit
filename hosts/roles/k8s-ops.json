@@ -1,0 +1,12 @@
+{
+  "role": "k8s-ops",
+  "require_no_proxy": true,
+  "check_go_cache": false,
+  "required_bins": [
+    "git",
+    "python3",
+    "kubectl",
+    "helm"
+  ],
+  "min_node_major": 0
+}

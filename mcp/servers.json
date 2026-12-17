@@ -1,0 +1,32 @@
+{
+  "servers": {
+    "playwright": {
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@playwright/mcp@latest",
+        "--headless",
+        "--isolated"
+      ],
+      "env": {},
+      "enabled_roles": [
+        "dev-primary",
+        "macos"
+      ],
+      "description": "Stateful headless browser automation for interactive UI driving and verification."
+    },
+    "notion": {
+      "transport": "http",
+      "url": "https://mcp.notion.com/mcp",
+      "enabled_roles": [],
+      "description": "Optional Notion hosted MCP server (disabled by default; prefer notion-cli skill or enable per CLI when needed)."
+    },
+    "tavily": {
+      "transport": "http",
+      "url": "https://mcp.tavily.com/mcp",
+      "enabled_roles": [],
+      "description": "Optional Tavily hosted MCP server (disabled by default; prefer tavily-search skill or enable per CLI when needed)."
+    }
+  }
+}

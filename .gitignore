@@ -1,0 +1,10 @@
+local/
+.state/
+__pycache__/
+*.pyc
+*.pyo
+*.bak*
+*.env
+*secret*
+*token*
+.DS_Store
