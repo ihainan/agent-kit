@@ -277,7 +277,7 @@ def load_host_profile(kit_root: Path, home: Path, role: str | None, local_dir: P
 
 
 def compute_preferred_path(home: Path) -> str:
-    """Build deterministic non-interactive PATH preferring Node >= 22 when installed under nvm."""
+    """Build deterministic non-interactive PATH independent of caller's transient shell/.venv PATH."""
     candidates: list[str] = [str(home / ".local" / "bin")]
     nvm_glob = sorted(glob.glob(str(home / ".nvm" / "versions" / "node" / "v*" / "bin")))
     if nvm_glob:
@@ -286,12 +286,24 @@ def compute_preferred_path(home: Path) -> str:
             return tuple(int(x) if x.isdigit() else 0 for x in v.split("."))
         nvm_sorted = sorted(nvm_glob, key=ver_key, reverse=True)
         candidates.append(nvm_sorted[0])
-    for std_p in ("/opt/homebrew/bin", "/usr/local/go/bin", str(home / "go" / "bin"), "/usr/local/bin", "/usr/bin", "/bin"):
+    extra_dirs = (
+        str(home / ".cargo" / "bin"),
+        str(home / "go" / "bin"),
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+        "/usr/local/go/bin",
+        "/usr/local/sbin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/usr/bin",
+        "/sbin",
+        "/bin",
+    )
+    for std_p in extra_dirs:
         if os.path.isdir(std_p):
             candidates.append(std_p)
-    cur = [p for p in os.environ.get("PATH", "").split(":") if p]
     seen: list[str] = []
-    for p in [*candidates, *cur]:
+    for p in candidates:
         if p not in seen:
             seen.append(p)
     return ":".join(seen)
