@@ -20,13 +20,13 @@
 3. **Avoiding Runtime Contention on `~/.claude.json`**: Before mutating `~/.claude.json`, `agentctl` checks for running `claude` processes owned by the current user. If an active session is detected, direct file replacement is deferred with a warning unless `--force-claude` is specified.
 4. **Global Git Ignore**: `agentctl sync` ensures `~/.config/git/ignore` includes `**/.brief/` so in-worktree `.brief/STATE.md` checkpoints are never accidentally staged.
 
-## Cross-Agent Task Handoff
+## Cross-Agent Task Handoff and Unified Session History
 
-Raw session logs contain model-specific encrypted reasoning blocks and incompatible tool schemas. `agentctl handoff` extracts portable task state instead:
+Raw session logs contain model-specific encrypted reasoning blocks, heterogeneous schemas (200+ MB JSONL, SQLite tables, multi-generation CRC segment chains), and unmasked secrets. `agent-kit` uses a two-tier progressive architecture sharing one normalized 6-agent parser (`lib/agentkit/history.py`):
 
-- **Planned switch**: Maintain `.brief/STATE.md` (~50 lines) inside the active Git worktree.
-- **Unplanned switch**: Run `agentctl handoff --from <agent> [--cwd <dir>] [<prefix>]`. The extractor runs offline in pure Python, locates sessions matching the working directory, aborts on multi-session ambiguity when no prefix is given, computes a SHA-256 digest of staged/unstaged diffs and untracked files, masks credential patterns, and writes a `0600` Markdown handoff brief.
-- **Optional LLM summarization**: Passing `--summarize` reads `HANDOFF_LLM_BASE_URL`, `HANDOFF_LLM_API_KEY`, and `HANDOFF_LLM_MODEL` from `~/.config/agent-secrets/handoff-llm.env` (`0600`) to condense long uncompacted transcripts via an OpenAI-compatible chat completions endpoint, falling back automatically to deterministic extraction if unavailable.
+- **Planned switch (`.brief/STATE.md`)**: Maintain `.brief/STATE.md` (~50 lines, globally gitignored) with `任务 ID` and ordered `来源链` (`<source>:<full_session_id>`).
+- **Unplanned switch (`agentctl handoff`)**: Extracts a `0600` Markdown brief containing the latest user directives (highest priority), initial task anchor (`#1`), compaction summary, status-tagged recent tool trail (`ok` / `error` / `pending`), Git diff SHA-256 digest, and multi-hop lineage chain (`--prev-brief` or `.brief/STATE.md`) without exposing raw filesystem log paths. Optional `--summarize` condenses via `~/.config/agent-secrets/handoff-llm.env` with offline fallback.
+- **On-demand history drill-down (`agentctl history`)**: `list`, `outline`, `search`, and `turn` query any of the 6 agents using stable human-anchored turn numbers (`#1..#N`), AGY `transcript_full.jsonl` line-locked hydration, `zah` backward-linked `seg` (`prevGen` + `prevLen` + CRC32) chain validation, read-only SQLite transactions, recursive tool-argument secret redaction, and strict UTF-8 byte budgets (`--max-bytes`, default 16 KiB, max 64 KiB).
 
 ## Environment Doctor Checks
 

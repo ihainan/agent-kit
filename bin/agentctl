@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""agentctl — Zero-dependency multi-agent config compiler, doctor, and session handoff CLI."""
+"""agentctl — Zero-dependency multi-agent config compiler, doctor, session handoff, and 6-agent history CLI."""
 
 from __future__ import annotations
 
@@ -13,7 +13,20 @@ KIT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(KIT_ROOT / "lib"))
 
 from agentkit.doctor import run_doctor, run_privacy_check  # noqa: E402
-from agentkit.handoff import SUPPORTED_SOURCES, generate_handoff  # noqa: E402
+from agentkit.handoff import generate_handoff  # noqa: E402
+from agentkit.history import (  # noqa: E402
+    DEFAULT_MAX_BYTES,
+    SUPPORTED_SOURCES,
+    clamp_max_bytes,
+    clean_text,
+    dump_budgeted_json,
+    history_list,
+    history_outline,
+    history_search,
+    history_turn,
+    resolve_handle,
+    utf8_truncate,
+)
 from agentkit.sync_mcp import (  # noqa: E402
     align_repo_rules,
     mcp_status,
@@ -38,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     common.add_argument("--target", default=argparse.SUPPRESS, help="Target HOME directory (defaults to current $HOME)")
     common.add_argument("--local-dir", default=argparse.SUPPRESS, help="Optional local private overlay directory (defaults to ~/.config/agent-kit/local)")
 
-    ap = argparse.ArgumentParser(prog="agentctl", parents=[common], description="Unified multi-agent config sync, doctor, and handoff tool")
+    ap = argparse.ArgumentParser(prog="agentctl", parents=[common], description="Unified multi-agent config sync, doctor, handoff, and history tool")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_sync = sub.add_parser("sync", parents=[common], help="Compile and sync rules, skills, global gitignore, and MCP configs")
@@ -55,13 +68,54 @@ def main(argv: list[str] | None = None) -> int:
     p_doc.add_argument("--json", action="store_true")
 
     p_ho = sub.add_parser("handoff", parents=[common], help="Extract a secret-masked HANDOFF.md brief from a local agent session")
-    p_ho.add_argument("--from", dest="source", choices=SUPPORTED_SOURCES, required=True)
-    p_ho.add_argument("prefix", nargs="?", help="Optional session ID prefix")
+    p_ho.add_argument("--from", dest="source", help="Source agent (claude, agy, codex, opencode, pi, zah) or '<source>:<id>' handle")
+    p_ho.add_argument("prefix", nargs="?", help="Optional session handle '<source>:<id>' or session ID prefix")
     p_ho.add_argument("--cwd", default=".", help="Project/worktree directory (default: current directory)")
-    p_ho.add_argument("-o", "--output", help="Output Markdown file path (0600)")
+    p_ho.add_argument("-o", "--output", help="Output Markdown file path (0600), or '-' for stdout")
+    p_ho.add_argument("--stdout", action="store_true", help="Print secret-masked HANDOFF.md to stdout without writing a file")
+    p_ho.add_argument("--prev-brief", help="Optional prior HANDOFF.md or STATE.md to inherit task ID and lineage chain")
     p_ho.add_argument("--any-cwd", action="store_true", help="Allow falling back to latest session outside --cwd")
     p_ho.add_argument("--summarize", action="store_true", help="Condense via optional OpenAI-compatible endpoint in handoff-llm.env")
     p_ho.add_argument("--json", action="store_true")
+
+    p_hist = sub.add_parser("history", parents=[common], help="Read-only secret-masked 6-agent session history inspector")
+    hist_sub = p_hist.add_subparsers(dest="hist_cmd", required=True)
+
+    p_hl = hist_sub.add_parser("list", parents=[common], help="List recent sessions across all 6 agents")
+    p_hl.add_argument("--from", dest="source", choices=["all", *SUPPORTED_SOURCES], default="all")
+    p_hl.add_argument("--cwd", default=".")
+    p_hl.add_argument("--any-cwd", action="store_true")
+    p_hl.add_argument("--limit", type=int, default=15)
+    p_hl.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
+    p_hl.add_argument("--json", action="store_true")
+
+    p_ho_out = hist_sub.add_parser("outline", parents=[common], help="Show turn-by-turn table of contents for a session")
+    p_ho_out.add_argument("handle", help="Session handle '<source>:<id_or_prefix>' (or prefix with --from)")
+    p_ho_out.add_argument("--from", dest="source", choices=SUPPORTED_SOURCES)
+    p_ho_out.add_argument("--cwd", default=".")
+    p_ho_out.add_argument("--range", dest="range_spec", help="Turn range such as '1-20' or 'last:15'")
+    p_ho_out.add_argument("--last", type=int, help="Show last N turns")
+    p_ho_out.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
+    p_ho_out.add_argument("--json", action="store_true")
+
+    p_hs = hist_sub.add_parser("search", parents=[common], help="Case-insensitive substring search across a session")
+    p_hs.add_argument("handle", help="Session handle '<source>:<id_or_prefix>'")
+    p_hs.add_argument("query", help="Case-insensitive search substring")
+    p_hs.add_argument("--from", dest="source", choices=SUPPORTED_SOURCES)
+    p_hs.add_argument("--cwd", default=".")
+    p_hs.add_argument("--include-tools", action="store_true", help="Also search tool arguments and tool outputs")
+    p_hs.add_argument("--limit", type=int, default=10)
+    p_hs.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
+    p_hs.add_argument("--json", action="store_true")
+
+    p_ht = hist_sub.add_parser("turn", parents=[common], help="Read specific turn(s) ('12', '10-14', or 'last:3')")
+    p_ht.add_argument("handle", help="Session handle '<source>:<id_or_prefix>'")
+    p_ht.add_argument("spec", help="Turn index or range ('12', '10-14', 'last:3')")
+    p_ht.add_argument("--from", dest="source", choices=SUPPORTED_SOURCES)
+    p_ht.add_argument("--cwd", default=".")
+    p_ht.add_argument("--include-tools", action="store_true", help="Include sanitized tool calls and output previews")
+    p_ht.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
+    p_ht.add_argument("--json", action="store_true")
 
     p_mcp = sub.add_parser("mcp", parents=[common], help="List or toggle managed MCP servers for one CLI or all CLIs")
     mcp_sub = p_mcp.add_subparsers(dest="mcp_cmd", required=True)
@@ -70,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     for act in ("enable", "disable"):
         pm = mcp_sub.add_parser(act, parents=[common], help=f"{act.capitalize()} a managed MCP server")
         pm.add_argument("server")
-        pm.add_argument("--agent", default="all", choices=["all", "agy", "claude", "codex", "opencode", "pi", "zah"])
+        pm.add_argument("--agent", default="all", choices=["all", *SUPPORTED_SOURCES])
         pm.add_argument("--force-claude", action="store_true")
 
     p_mem = sub.add_parser("memory", parents=[common], help="Manage shared memory index files safely under file lock")
@@ -132,25 +186,151 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if res["ok"] else 1
 
         if args.cmd == "handoff":
-            if args.output:
+            src_arg = args.source
+            pref_arg = args.prefix
+            if src_arg and ":" in src_arg:
+                maybe_s, maybe_p = src_arg.split(":", 1)
+                if maybe_s not in SUPPORTED_SOURCES:
+                    raise ValueError(f"Unsupported source '{maybe_s}' in --from '{src_arg}'.")
+                if not maybe_p.strip():
+                    raise ValueError(f"Empty session ID in --from '{src_arg}'.")
+                if pref_arg and pref_arg != maybe_p.strip():
+                    raise ValueError(f"Conflicting session IDs in --from '{src_arg}' and positional '{pref_arg}'.")
+                src_arg = maybe_s
+                pref_arg = maybe_p.strip()
+            if pref_arg and ":" in pref_arg:
+                maybe_s, maybe_p = pref_arg.split(":", 1)
+                if maybe_s not in SUPPORTED_SOURCES:
+                    raise ValueError(f"Unsupported source '{maybe_s}' in handle '{pref_arg}'.")
+                if not maybe_p.strip():
+                    raise ValueError(f"Empty session ID in handle '{pref_arg}'.")
+                if src_arg and src_arg != maybe_s:
+                    raise ValueError(f"Conflicting source '--from {src_arg}' vs handle '{pref_arg}'.")
+                src_arg = maybe_s
+                pref_arg = maybe_p.strip()
+            if not src_arg:
+                raise ValueError(f"Specify '--from <source>' ({', '.join(SUPPORTED_SOURCES)}) or a '<source>:<session_id>' handle.")
+            to_stdout = bool(args.stdout or args.output == "-")
+            if args.output and args.output != "-":
                 raw_out = Path(args.output).expanduser()
                 out_p: Path | None = raw_out.parent.resolve() / raw_out.name
             else:
                 out_p = None
+            prev_p = Path(args.prev_brief).expanduser() if args.prev_brief else None
             res = generate_handoff(
-                source=args.source,
+                source=src_arg,
                 home=home,
                 cwd=Path(args.cwd).expanduser().resolve(),
-                prefix=args.prefix,
+                prefix=pref_arg,
                 out_path=out_p,
+                to_stdout=to_stdout,
                 summarize=args.summarize,
                 any_cwd=args.any_cwd,
+                prev_brief=prev_p,
             )
             if args.json:
                 print(json.dumps(res, ensure_ascii=False, indent=2))
+            elif to_stdout:
+                print(res["markdown"], end="")
             else:
-                print(f"[agentctl handoff] {res['source']}:{res['session_id']} -> {res['output']} ({res['mode']})")
+                print(f"[agentctl handoff] {res['handle']} ({res['turns_extracted']} turns) -> {res['output']} ({res['mode']})")
             return 0
+
+        if args.cmd == "history":
+            cwd_p = Path(args.cwd).expanduser().resolve()
+            text_cap = clamp_max_bytes(args.max_bytes) - 1
+            if args.hist_cmd == "list":
+                res = history_list(
+                    source=args.source,
+                    home=home,
+                    cwd=cwd_p,
+                    any_cwd=args.any_cwd,
+                    limit=args.limit,
+                    max_bytes=args.max_bytes,
+                )
+                if args.json:
+                    print(dump_budgeted_json(res, "sessions", args.max_bytes))
+                else:
+                    lines = [
+                        res["notice"],
+                        f"[agentctl history list] matched={res['total_matched']} showing={len(res['sessions'])}",
+                    ]
+                    for s in res["sessions"]:
+                        lines.append(f"  {s['handle']:44s}  {s['updated_at']:19s}  {s['size_kb']:8.1f} KB  {s['first_prompt_preview']}")
+                    out_s, _ = utf8_truncate("\n".join(lines), text_cap)
+                    print(out_s)
+                return 0
+
+            cand = resolve_handle(args.handle, source=getattr(args, "source", None), home=home, cwd=cwd_p, any_cwd=True)
+            if args.hist_cmd == "outline":
+                res = history_outline(cand, range_spec=args.range_spec, last=args.last, max_bytes=args.max_bytes)
+                if args.json:
+                    print(dump_budgeted_json(res, "turns", args.max_bytes))
+                else:
+                    lines = [
+                        res["notice"],
+                        f"[outline] handle={res['handle']} total_turns={res['total_turns']} coverage={res['coverage']} summary={res['has_compaction_summary']}",
+                    ]
+                    for t in res["turns"]:
+                        cmp_tag = " [COMPACTED]" if t["compacted_before"] else ""
+                        err_tag = f" err={t['tool_errors']}" if t["tool_errors"] else ""
+                        lines.append(
+                            f"  #{t['turn']:<3d} {t['timestamp']:19s} tools={t['tool_calls']:<2d}{err_tag}{cmp_tag} | {t['user_preview']}"
+                        )
+                    if res["next_range"]:
+                        lines.append(f"  ...[truncated; continue with --range {res['next_range']}]")
+                    out_s, _ = utf8_truncate("\n".join(lines), text_cap)
+                    print(out_s)
+                return 0
+
+            if args.hist_cmd == "search":
+                res = history_search(
+                    cand,
+                    args.query,
+                    include_tools=args.include_tools,
+                    limit=args.limit,
+                    max_bytes=args.max_bytes,
+                )
+                if args.json:
+                    print(dump_budgeted_json(res, "matches", args.max_bytes))
+                else:
+                    lines = [
+                        res["notice"],
+                        f"[search] handle={res['handle']} query={res['query']!r} matched={res['total_matching_turns']} (showing {len(res['matches'])})",
+                    ]
+                    for m in res["matches"]:
+                        lbl = "SUMMARY" if m["turn"] == 0 else f"#{m['turn']}"
+                        lines.append(f"  [{lbl} {m['where']}] ({m['timestamp']}) {m['snippet']}")
+                    out_s, _ = utf8_truncate("\n".join(lines), text_cap)
+                    print(out_s)
+                return 0
+
+            if args.hist_cmd == "turn":
+                res = history_turn(cand, args.spec, include_tools=args.include_tools, max_bytes=args.max_bytes)
+                if args.json:
+                    print(dump_budgeted_json(res, "turns", args.max_bytes))
+                else:
+                    blocks = [
+                        res["notice"],
+                        f"[turn] handle={res['handle']} total_turns={res['total_turns']} spec={res['requested']}",
+                    ]
+                    for t in res["turns"]:
+                        ret = " [RETRACTED]" if t.get("retracted") else ""
+                        blocks.append(f"\n--- Turn #{t['turn']} ({t['timestamp']}){ret} ---")
+                        blocks.append(f"[User]\n{t['user']}")
+                        if "tools" in t:
+                            blocks.append("[Tools]")
+                            for tc in t["tools"]:
+                                out_p = f" -> {tc['output']}" if tc.get("output") else ""
+                                blocks.append(f"  - [{tc['status']}] {tc['name']}: {tc['args']}{out_p}")
+                        elif t.get("tool_count"):
+                            blocks.append(f"[Tools] {t['tool_count']} call(s) (pass --include-tools to inspect)")
+                        blocks.append(f"[Assistant]\n{t['assistant'] or '(no text reply)'}")
+                    if res["next_turn"]:
+                        blocks.append(f"\n...[output reached byte budget; continue with: agentctl history turn {res['handle']} {res['next_turn']}]")
+                    out_s, _ = utf8_truncate("\n".join(blocks), text_cap)
+                    print(out_s)
+                return 0
 
         if args.cmd == "mcp":
             if args.mcp_cmd in ("list", "status"):
@@ -204,7 +384,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
     except Exception as exc:
-        print(f"[agentctl] Error: {exc}", file=sys.stderr)
+        print(f"[agentctl] Error: {clean_text(str(exc))}", file=sys.stderr)
         return 1
     return 0
 

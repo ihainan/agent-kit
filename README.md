@@ -6,7 +6,7 @@ Zero-dependency configuration compiler, environment doctor, and cross-agent sess
 
 - **Single source for global and project rules**: Compiles `rules/GLOBAL.md` plus thin per-agent overlays into native rule files (`CLAUDE.md`, `GEMINI.md`, `AGENTS.md`) and aligns dual-rule repositories with POSIX relative symlinks (`AGENTS.md -> CLAUDE.md`).
 - **Shared skills over heavy MCP**: Consolidates `SKILL.md` packages under `~/.agents/skills/` (including lightweight CLI skills for Bitwarden, Tavily, and Notion) while compiling stateful MCP servers (such as Playwright) into Claude JSON, AGY JSON, Codex TOML, OpenCode 1.x/2.x JSON, Pi JSON, and `zah` JSON.
-- **Fast cross-agent task handoff**: Extracts compact, secret-masked `HANDOFF.md` summaries offline in seconds from Claude Code, AGY, Codex, OpenCode, Pi, and `zah` session logs, with optional OpenAI-compatible LLM summarization (`--summarize`).
+- **Two-tier cross-agent task handoff and history drill-down**: Extracts compact, secret-masked `HANDOFF.md` briefs (`0600`) carrying latest user directives, initial task anchors, tool trails, and multi-hop session lineage (`<source>:<id>`), paired with `agentctl history` (`list`, `outline`, `search`, `turn`) to inspect historical decisions across all 6 agent storage formats without reading raw unmasked logs.
 - **Role-based multi-host setup**: Adapts `$HOME`, non-interactive `PATH`, build cache paths, and proxy bypass lists across Linux servers and macOS machines without storing credentials in Git.
 
 ## Getting Started
@@ -24,7 +24,13 @@ Common commands:
 ```bash
 # Switch tasks across agents from the current project directory
 agentctl handoff --from claude --cwd .
-agentctl handoff --from agy --cwd . --summarize
+agentctl handoff --from agy --cwd . --prev-brief ~/tmp/agent-handoffs/handoff-claude-2698a129.md
+
+# Drill down into any agent's historical session (read-only, secret-masked, byte-budgeted)
+agentctl history list --cwd .
+agentctl history outline claude:2698a129 --last 20
+agentctl history search claude:2698a129 "migration" --include-tools
+agentctl history turn claude:2698a129 12-14 --include-tools
 
 # Toggle an MCP server for one CLI or across all CLIs
 agentctl mcp list

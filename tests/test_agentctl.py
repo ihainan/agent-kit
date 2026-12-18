@@ -11,6 +11,8 @@ import sys
 import tempfile
 import tomllib
 import unittest
+import urllib.parse
+import zlib
 from pathlib import Path
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
@@ -19,7 +21,14 @@ sys.path.insert(0, str(KIT_ROOT / "lib"))
 from agentkit.common import mask_secrets, strip_jsonc_comments  # noqa: E402
 from agentkit.doctor import run_doctor, run_privacy_check  # noqa: E402
 from agentkit.handoff import generate_handoff  # noqa: E402
+from agentkit.history import history_list, history_outline, history_search, history_turn, resolve_handle  # noqa: E402
 from agentkit.sync_mcp import align_repo_rules, mcp_status, mcp_toggle, memory_link_entry, purge_auth, sync_all  # noqa: E402
+
+
+def _zah_rec(seq: int, entry: dict) -> bytes:
+    payload = json.dumps(entry, ensure_ascii=False).encode("utf-8")
+    crc = f"{zlib.crc32(payload) & 0xFFFFFFFF:08x}".encode("ascii")
+    return b'{"v":1,"seq":' + str(seq).encode("ascii") + b',"crc":"' + crc + b'","e":' + payload + b"}\n"
 
 
 class AgentKitTests(unittest.TestCase):
@@ -156,30 +165,52 @@ class AgentKitTests(unittest.TestCase):
 
         fake_tok = "sk-" + "A1b2C3d4E5f6G7h8I9j0K1l2"
 
-        # 1. Claude JSONL
+        # 1. Claude real 2.1 JSONL (with api-request-blob noise, tool_use, tool_result, and 2 human turns)
         c_dir = self.home / ".claude" / "projects" / "proj"
         c_dir.mkdir(parents=True)
         (c_dir / "11112222-3333.jsonl").write_text(
-            json.dumps({"type": "summary", "summary": f"Implemented billing with key {fake_tok}"}) + "\n"
-            + json.dumps({"cwd": str(work), "message": {"role": "user", "content": "Run unit tests next"}}) + "\n",
+            json.dumps({"type": "api-request-blob", "message": {"role": "user", "content": [{"type": "text", "text": "CACHED-SYSTEM-BLOB-IGNORE"}]}}) + "\n"
+            + json.dumps({"type": "user", "cwd": str(work), "isSidechain": False, "message": {"role": "user", "content": "INITIAL-GOAL: build billing API"}}) + "\n"
+            + json.dumps({"type": "assistant", "isSidechain": False, "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "Checking schema"},
+                {"type": "tool_use", "id": "tu_1", "name": "Bash", "input": {"command": "pytest", "api_key": fake_tok}},
+            ]}}) + "\n"
+            + json.dumps({"type": "user", "isSidechain": False, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "tu_1", "is_error": True, "content": f"FAILED port 5432 with {fake_tok}"},
+            ]}}) + "\n"
+            + json.dumps({"type": "summary", "summary": f"Implemented billing with key {fake_tok}"}) + "\n"
+            + json.dumps({"type": "user", "isSidechain": False, "message": {"role": "user", "content": "LATEST-DIRECTIVE: pause DB migration, run unit tests only"}}) + "\n"
+            + json.dumps({"type": "assistant", "isSidechain": False, "message": {"role": "assistant", "content": "Understood, paused migration."}}) + "\n",
             encoding="utf-8",
         )
-        # 2. AGY transcript.jsonl (with token at truncation boundary)
+        # 2. AGY real transcript.jsonl + transcript_full.jsonl (CJK-adjacent token at truncation boundary + hydrated full log!)
         a_dir = self.home / ".gemini" / "antigravity-cli" / "brain" / "agy-9988" / ".system_generated" / "logs"
         a_dir.mkdir(parents=True)
+        cjk_boundary_prompt = ("汉" * 395) + f"密钥是{fake_tok}"
         (a_dir / "transcript.jsonl").write_text(
-            json.dumps({"cwd": str(work), "role": "user", "content": ("x" * 892) + fake_tok}) + "\n",
+            json.dumps({"type": "USER_INPUT", "step_index": 1, "content": f"Active Workspaces:\n- {work}\n<USER_REQUEST>\nCheck AGY {cjk_boundary_prompt}\n</USER_REQUEST>"}) + "\n"
+            + json.dumps({"type": "PLANNER_RESPONSE", "step_index": 2, "truncated_fields": ["content"], "content": "Short preview..."}) + "\n",
             encoding="utf-8",
         )
-        # 3. Codex JSONL
+        (a_dir / "transcript_full.jsonl").write_text(
+            json.dumps({"type": "USER_INPUT", "step_index": 1, "content": f"Active Workspaces:\n- {work}\n<USER_REQUEST>\nCheck AGY {cjk_boundary_prompt}\n</USER_REQUEST>"}) + "\n"
+            + json.dumps({"type": "PLANNER_RESPONSE", "step_index": 2, "content": f" Short preview with DEEP-HYDRATED-DECISION and 令牌{fake_tok}"}) + "\n",
+            encoding="utf-8",
+        )
+        # 3. Codex real 0.177 JSONL (turn_context cwd, injected <environment_context> skipped, response_item + custom_tool_call)
         x_dir = self.home / ".codex" / "sessions" / "2026"
         x_dir.mkdir(parents=True)
         (x_dir / "rollout-codex77.jsonl").write_text(
-            json.dumps({"type": "session_meta", "payload": {"id": "codex77", "cwd": str(work)}}) + "\n"
-            + json.dumps({"type": "message", "payload": {"role": "assistant", "content": f"Fixed race with {fake_tok}"}}) + "\n",
+            json.dumps({"type": "session_meta", "payload": {"id": "codex77"}}) + "\n"
+            + json.dumps({"type": "turn_context", "payload": {"cwd": str(work)}}) + "\n"
+            + json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>skip</environment_context>"}]}}) + "\n"
+            + json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Fix race in worker"}]}}) + "\n"
+            + json.dumps({"type": "response_item", "payload": {"type": "custom_tool_call", "call_id": "c1", "name": "exec", "input": {"cmd": "go test", "token": fake_tok}}}) + "\n"
+            + json.dumps({"type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "c1", "output": "Exit code: 0\nPASS"}}) + "\n"
+            + json.dumps({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": f"Fixed race with {fake_tok}"}]}}) + "\n",
             encoding="utf-8",
         )
-        # 4. OpenCode SQLite (multi-part message ordering + secret masking)
+        # 4. OpenCode SQLite (multi-part message ordering + reasoning excluded + tool part + secret masking)
         oc_dir = self.home / ".local" / "share" / "opencode"
         oc_dir.mkdir(parents=True)
         conn = sqlite3.connect(oc_dir / "opencode.db")
@@ -190,38 +221,88 @@ class AgentKitTests(unittest.TestCase):
         conn.execute("INSERT INTO session_message VALUES ('m1', 'oc-sess1', 'user', 1, 1760000000000, 1760000000000, ?)", (json.dumps({"role": "user"}),))
         conn.execute("INSERT INTO session_part VALUES ('m1', 'oc-sess1', 0, 'text', '', 1760000000000, 1760000000000, ?)", (json.dumps({"type": "text", "text": "PART-ONE"}),))
         conn.execute("INSERT INTO session_part VALUES ('m1', 'oc-sess1', 1, 'text', '', 1760000000000, 1760000000000, ?)", (json.dumps({"type": "text", "text": f"PART-TWO {fake_tok}"}),))
+        conn.execute("INSERT INTO session_message VALUES ('m2', 'oc-sess1', 'assistant', 2, 1760000001000, 1760000001000, ?)", (json.dumps({"role": "assistant"}),))
+        conn.execute("INSERT INTO session_part VALUES ('m2', 'oc-sess1', 0, 'reasoning', '', 1760000001000, 1760000001000, ?)", (json.dumps({"type": "reasoning", "text": "HIDDEN-THOUGHT-DO-NOT-EMIT"}),))
+        conn.execute("INSERT INTO session_part VALUES ('m2', 'oc-sess1', 1, 'text', '', 1760000001000, 1760000001000, ?)", (json.dumps({"type": "text", "text": "OpenCode answer ready"}),))
         conn.commit()
         conn.close()
         # 5. Pi JSONL
         p_dir = self.home / ".pi" / "agent" / "sessions"
         p_dir.mkdir(parents=True)
         (p_dir / "pi-55.jsonl").write_text(json.dumps({"cwd": str(work), "role": "user", "text": f"Pi task {fake_tok}"}) + "\n", encoding="utf-8")
-        # 6. zah real multi-segment sessionlog (.jsonl.g1 + .jsonl.g2)
+        # 6. zah real backward-linked seg chain (.g1 sealed at prevLen excluding late stale write; orphan .g2 skipped by .g3!)
         z_dir = work / ".harness" / "sessions"
         z_dir.mkdir(parents=True)
-        (z_dir / "zah-real-42.jsonl.g1").write_text(
-            json.dumps({"v": 1, "seq": 1, "crc": "00000000", "e": {"t": "hdr", "id": "zah-real-42", "cwd": str(work), "created": 1760000000000}}) + "\n"
-            + json.dumps({"v": 1, "seq": 2, "crc": "00000000", "e": {"t": "msg", "m": {"role": "user", "content": [{"type": "text", "text": "SEG-ONE-MSG"}]}}}) + "\n",
-            encoding="utf-8",
+        g1_valid = (
+            _zah_rec(1, {"t": "seg", "gen": 1, "prevGen": 0, "prevLen": 0, "dropped": 0, "at": 1760000000000})
+            + _zah_rec(2, {"t": "hdr", "id": "zah-real-42", "cwd": str(work), "created": 1760000000000})
+            + _zah_rec(3, {"t": "msg", "m": {"role": "user", "content": [{"type": "text", "text": "SEG-ONE-MSG"}]}})
         )
-        (z_dir / "zah-real-42.jsonl.g2").write_text(
-            json.dumps({"v": 1, "seq": 3, "crc": "00000000", "e": {"t": "msg", "m": {"role": "assistant", "content": [{"type": "text", "text": f"SEG-TWO-MSG {fake_tok}"}]}}}) + "\n",
-            encoding="utf-8",
+        g1_unsealed_late = _zah_rec(4, {"t": "msg", "m": {"role": "assistant", "content": [{"type": "text", "text": "STALE-FENCED-WRITE-MUST-IGNORE"}]}})
+        (z_dir / "zah-real-42.jsonl.g1").write_bytes(g1_valid + g1_unsealed_late)
+        # Orphan .g2 from a fenced writer that .g3 skips via prevGen=1
+        (z_dir / "zah-real-42.jsonl.g2").write_bytes(
+            _zah_rec(1, {"t": "seg", "gen": 2, "prevGen": 1, "prevLen": len(g1_valid), "dropped": 0, "at": 1760000001000})
+            + _zah_rec(2, {"t": "msg", "m": {"role": "assistant", "content": [{"type": "text", "text": "ORPHAN-G2-MUST-IGNORE"}]}})
+        )
+        (z_dir / "zah-real-42.jsonl.g3").write_bytes(
+            _zah_rec(1, {"t": "seg", "gen": 3, "prevGen": 1, "prevLen": len(g1_valid), "dropped": 0, "at": 1760000002000})
+            + _zah_rec(2, {"t": "msg", "m": {"role": "assistant", "content": [{"type": "text", "text": "BAD-ANSWER-TO-RETRACT"}]}})
+            + _zah_rec(3, {"t": "drop_last", "reason": "transient"})
+            + _zah_rec(4, {"t": "msg", "m": {"role": "assistant", "content": [{"type": "text", "text": f"SEG-THREE-MSG {fake_tok}"}]}})
         )
 
+        brief_paths: dict[str, Path] = {}
         for src in ("claude", "agy", "codex", "opencode", "pi", "zah"):
             res = generate_handoff(source=src, home=self.home, cwd=work)
             out_file = Path(res["output"])
+            brief_paths[src] = out_file
             self.assertTrue(out_file.is_file())
             self.assertEqual(stat.S_IMODE(out_file.lstat().st_mode), 0o600)
             self.assertGreaterEqual(res["turns_extracted"], 1, f"Zero turns extracted for {src}")
             body = out_file.read_text(encoding="utf-8")
             self.assertNotIn(fake_tok, body, f"Token leaked in {src}")
+            # Raw session file paths must NOT be exposed in HANDOFF.md
+            self.assertNotIn(".jsonl", body, f"Raw log path leaked in {src} brief")
+            self.assertNotIn("opencode.db", body, f"Raw sqlite path leaked in {src} brief")
+            if src == "claude":
+                self.assertEqual(res["turns_extracted"], 2, "api-request-blob and tool_result must not add turns")
+                self.assertNotIn("CACHED-SYSTEM-BLOB-IGNORE", body)
+                self.assertLess(body.index("LATEST-DIRECTIVE"), body.index("INITIAL-GOAL"), "Latest directive must precede initial goal")
             if src == "opencode":
                 self.assertLess(body.index("PART-ONE"), body.index("PART-TWO"))
+                self.assertNotIn("HIDDEN-THOUGHT-DO-NOT-EMIT", body)
             if src == "zah":
                 self.assertIn("SEG-ONE-MSG", body)
-                self.assertIn("SEG-TWO-MSG", body)
+                self.assertIn("SEG-THREE-MSG", body)
+                self.assertNotIn("STALE-FENCED-WRITE-MUST-IGNORE", body)
+                self.assertNotIn("ORPHAN-G2-MUST-IGNORE", body)
+                self.assertNotIn("BAD-ANSWER-TO-RETRACT", body)
+
+        # Multi-hop lineage A -> B -> C preserves original task_id and ordered chain!
+        hop1 = generate_handoff(source="claude", home=self.home, cwd=work)
+        hop2 = generate_handoff(source="agy", home=self.home, cwd=work, prev_brief=Path(hop1["output"]))
+        hop3 = generate_handoff(source="codex", home=self.home, cwd=work, prev_brief=Path(hop2["output"]))
+        self.assertEqual(hop3["task_id"], hop1["task_id"])
+        self.assertEqual(hop3["lineage"], ["claude:11112222-3333", "agy:agy-9988", "codex:codex77"])
+
+        # Verify unified Pull layer: history list / outline / search / turn
+        hl = history_list(source="all", home=self.home, cwd=work)
+        self.assertEqual(hl["total_matched"], 6)
+
+        agy_cand = resolve_handle("agy:agy-9988", source=None, home=self.home, cwd=work)
+        hs_agy = history_search(agy_cand, "deep-hydrated-decision")
+        self.assertEqual(hs_agy["total_matching_turns"], 1, "Must find keyword hydrated from transcript_full.jsonl")
+        self.assertNotIn(fake_tok, json.dumps(hs_agy))
+
+        cl_cand = resolve_handle("claude:1111", source=None, home=self.home, cwd=work)
+        outline_cl = history_outline(cl_cand)
+        self.assertEqual([t["turn"] for t in outline_cl["turns"]], [1, 2])
+        hs_cl_tool = history_search(cl_cand, "port 5432", include_tools=True)
+        self.assertEqual(hs_cl_tool["matches"][0]["turn"], 1)
+        ht_cl = history_turn(cl_cand, "1-2", include_tools=True, max_bytes=4096)
+        self.assertEqual(len(ht_cl["turns"]), 2)
+        self.assertNotIn(fake_tok, json.dumps(ht_cl))
 
         # Unrelated directory must NOT silently pick another project's session unless any_cwd=True
         unrelated = Path(self.tmp.name) / "other-project"
@@ -291,6 +372,208 @@ class AgentKitTests(unittest.TestCase):
         self.assertEqual(len(caught), 4)
         joined = "\n".join(caught)
         self.assertNotIn(deny_word, joined, "Privacy report must not echo raw local deny-list term")
+
+    def test_history_hardening_budgets_redaction_and_edge_cases(self) -> None:
+        work = Path(self.tmp.name) / "edge-repo"
+        work.mkdir()
+        agentctl = str(KIT_ROOT / "bin" / "agentctl")
+
+        # 1. CamelCase secrets, JSON tool outputs, hyphen-adjacent token, and raw session log paths
+        hyphen_tok = "--sk-" + "XyZaBcDeFgHiJkLmNoPqRsTuVw"
+        camel_secret = "opaqueCamelAccessSecret987654"
+        json_out_secret = "opaqueJsonRefreshSecret123456"
+        raw_log_path = str(self.home / ".claude" / "projects" / "slug" / "99998888.jsonl")
+
+        cl_dir = self.home / ".claude" / "projects" / "edge"
+        cl_dir.mkdir(parents=True)
+        heavy_cn = "中文超长历史排查内容验证字节预算" * 800
+        tool_uses = [
+            {
+                "type": "tool_use",
+                "id": f"tu_{i}",
+                "name": "Bash",
+                "input": {
+                    "command": f"inspect --arg {i} {hyphen_tok}",
+                    "file_path": raw_log_path if i == 1 else f"src/file_{i}.py",
+                    "nested": {"accessToken": camel_secret, "refreshToken": camel_secret},
+                },
+            }
+            for i in range(1, 28)
+        ]
+        tool_results = [
+            {
+                "type": "tool_result",
+                "tool_use_id": f"tu_{i}",
+                "is_error": (i == 2),
+                "content": json.dumps({"access_token": json_out_secret, "detail": f"step_{i}_output " + ("x" * 350 + " DEEP_TAIL_HIT")}),
+            }
+            for i in range(1, 28)
+        ]
+        cl_lines = [
+            {"type": "user", "cwd": str(work), "isCompactSummary": True, "message": {"role": "user", "content": "EARLY_COMPACT_SUMMARY_KEYWORD"}},
+            {"type": "user", "uuid": "u1", "cwd": str(work), "timestamp": 99999999999999999999, "message": {"role": "user", "content": f"首轮问题 {heavy_cn}"}},
+            {"type": "assistant", "uuid": "a1", "cwd": str(work), "message": {"role": "assistant", "content": [{"type": "text", "text": heavy_cn}, *tool_uses]}},
+            {"type": "user", "uuid": "tr1", "cwd": str(work), "message": {"role": "user", "content": tool_results}},
+        ]
+        (cl_dir / "edgeclaude1.jsonl").write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in cl_lines) + "\n", encoding="utf-8")
+
+        # Verify isCompactSummary did NOT create a turn (must be 1 turn, with summary searchable!)
+        cand_cl = resolve_handle("claude:edgeclaude1", source=None, home=self.home, cwd=work)
+        out_cl = history_outline(cand_cl)
+        self.assertEqual(out_cl["total_turns"], 1)
+        self.assertTrue(out_cl["has_compaction_summary"])
+        hs_sum = history_search(cand_cl, "EARLY_COMPACT_SUMMARY_KEYWORD")
+        self.assertEqual(hs_sum["total_matching_turns"], 1)
+        # Tool output beyond 300 chars is searchable up to 4000 chars!
+        hs_deep = history_search(cand_cl, "DEEP_TAIL_HIT", include_tools=True)
+        self.assertEqual(hs_deep["total_matching_turns"], 1)
+
+        # Verify --stdout creates ZERO files/dirs and does NOT prune old briefs!
+        handoff_dir = self.home / "tmp" / "agent-handoffs"
+        handoff_dir.mkdir(parents=True, mode=0o700)
+        old_brief = handoff_dir / "handoff-claude-oldkeep.md"
+        old_brief.write_text("# Old brief\n", encoding="utf-8")
+        old_mtime = 1700000000.0
+        os.utime(old_brief, (old_mtime, old_mtime))
+
+        p_stdout = subprocess.run(
+            [agentctl, "--target", str(self.home), "handoff", "claude:edgeclaude1", "--cwd", str(work), "--stdout"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertTrue(old_brief.is_file(), "--stdout must never prune existing handoff files")
+        self.assertNotIn(camel_secret, p_stdout.stdout)
+        self.assertNotIn(json_out_secret, p_stdout.stdout)
+        self.assertNotIn("XyZaBcDeFgHiJkLmNoPqRsTuVw", p_stdout.stdout)
+        self.assertNotIn("99998888.jsonl", p_stdout.stdout)
+
+        # Verify strict final CLI UTF-8 byte budgets across list / outline / search / turn (--json and text, plus 64 KiB cap)
+        for cmd_args, cap in [
+            (["history", "list", "--any-cwd", "--max-bytes", "2048", "--json"], 2048),
+            (["history", "outline", "claude:edgeclaude1", "--max-bytes", "2048", "--json"], 2048),
+            (["history", "search", "claude:edgeclaude1", "中文", "--max-bytes", "2048", "--json"], 2048),
+            (["history", "turn", "claude:edgeclaude1", "1", "--include-tools", "--max-bytes", "16384", "--json"], 16384),
+            (["history", "turn", "claude:edgeclaude1", "1", "--include-tools", "--max-bytes", "120000", "--json"], 65536),
+            (["history", "turn", "claude:edgeclaude1", "1", "--include-tools", "--max-bytes", "120000"], 65536),
+        ]:
+            proc = subprocess.run(
+                [agentctl, "--target", str(self.home), *cmd_args],
+                capture_output=True,
+                check=True,
+            )
+            self.assertLessEqual(len(proc.stdout), cap, f"CLI output exceeded {cap} bytes for {cmd_args}: got {len(proc.stdout)}")
+            if "--json" in cmd_args:
+                parsed = json.loads(proc.stdout.decode("utf-8"))
+                self.assertNotIn(camel_secret, proc.stdout.decode("utf-8"))
+                self.assertNotIn(json_out_secret, proc.stdout.decode("utf-8"))
+                if cmd_args[1] == "turn":
+                    self.assertTrue(parsed["truncated"])
+
+        # 2. AGY turn-index consistency when Turn #1 <USER_REQUEST> is only in transcript_full.jsonl + FIFO parallel tool pairing
+        agy_logs = self.home / ".gemini" / "antigravity-cli" / "brain" / "agy-consistency" / ".system_generated" / "logs"
+        agy_logs.mkdir(parents=True)
+        (agy_logs / "transcript.jsonl").write_text(
+            "\n".join([
+                json.dumps({"type": "USER_INPUT", "step_index": 1, "cwd": str(work), "truncated_fields": ["content"], "content": "<CONTEXT_SUMMARY><summary>prior sum</summary></CONTEXT_SUMMARY>"}),
+                json.dumps({"type": "PLANNER_RESPONSE", "step_index": 2, "content": "Reply 1", "tool_calls": [
+                    {"name": "cmd_a", "function": "non-dict-string-safe", "args": {"cmd": "a"}},
+                    {"name": "cmd_b", "args": {"cmd": "b"}},
+                ]}),
+                json.dumps({"type": "GENERIC", "step_index": 3, "exit_code": 0, "content": "a_ok"}),
+                json.dumps({"type": "GENERIC", "step_index": 4, "exit_code": 1, "error": "b_failed"}),
+                json.dumps({"type": "USER_INPUT", "step_index": 5, "content": "<USER_REQUEST>Second prompt</USER_REQUEST>"}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        (agy_logs / "transcript_full.jsonl").write_text(
+            json.dumps({
+                "type": "USER_INPUT",
+                "step_index": 1,
+                "cwd": str(work),
+                "content": "<CONTEXT_SUMMARY><summary>prior sum</summary></CONTEXT_SUMMARY><USER_REQUEST>First prompt in full</USER_REQUEST>",
+            }) + "\n",
+            encoding="utf-8",
+        )
+        cand_agy = resolve_handle("agy:agy-consistency", source=None, home=self.home, cwd=work)
+        agy_out = history_outline(cand_agy)
+        agy_t1 = history_turn(cand_agy, "1", include_tools=True)
+        self.assertEqual(agy_out["total_turns"], 2)
+        self.assertIn("First prompt in full", agy_out["turns"][0]["user_preview"])
+        self.assertIn("First prompt in full", agy_t1["turns"][0]["user"])
+        # FIFO pairing: cmd_a must be ok, cmd_b must be error!
+        self.assertEqual([(t["name"], t["status"]) for t in agy_t1["turns"][0]["tools"]], [("cmd_a", "ok"), ("cmd_b", "error")])
+
+        # 3. zah invalid prevLen / trailing CRC mismatch / drop_last tool retraction
+        zah_dir = work / ".harness" / "sessions"
+        zah_dir.mkdir(parents=True)
+        g1 = zah_dir / "zedge.jsonl.g1"
+        bad_crc_line = b'{"v":1,"seq":3,"crc":"deadbeef","e":{"t":"msg","m":{"role":"assistant","content":"CORRUPT"}}}\n'
+        g1.write_bytes(
+            _zah_rec(1, {"t": "seg", "gen": 1, "prevGen": 0, "prevLen": None})
+            + _zah_rec(2, {"t": "msg", "m": {"role": "user", "content": "zah check"}})
+            + _zah_rec(3, {"t": "msg", "m": {"role": "assistant", "content": [{"type": "toolCall", "id": "tc1", "name": "bad_tool", "arguments": {}}]}})
+            + _zah_rec(4, {"t": "drop_last"})
+            + bad_crc_line
+        )
+        cand_zah = resolve_handle("zah:zedge", source=None, home=self.home, cwd=work)
+        zah_out = history_outline(cand_zah)
+        self.assertEqual(zah_out["coverage"], "partial_with_skips", "Trailing CRC mismatch must downgrade coverage")
+        self.assertEqual(zah_out["turns"][0]["tool_calls"], 0, "drop_last must retract tool-only assistant step")
+
+        # 4. Empty/conflicting handles & explicit missing --prev-brief & body lineage pollution guard
+        with self.assertRaises(ValueError):
+            resolve_handle("pi:", source=None, home=self.home, cwd=work)
+        with self.assertRaises(ValueError):
+            resolve_handle("pi:abc", source="claude", home=self.home, cwd=work)
+        with self.assertRaises(FileNotFoundError):
+            generate_handoff(source="claude", prefix="edgeclaude1", home=self.home, cwd=work, prev_brief=work / "nonexistent.md", to_stdout=True)
+
+        fake_prev = Path(self.tmp.name) / "prev.md"
+        fake_prev.write_text(
+            "# 任务交接单：claude:edgeclaude1\n"
+            "- 任务 ID：`TASK-FIXED-1`\n"
+            "- 接力来源链：`claude:real-hop-1`\n\n"
+            "  ### 缩进三级标题正文\n"
+            "- 来源链：`pi:body-example-must-not-inherit`\n",
+            encoding="utf-8",
+        )
+        inherited = generate_handoff(source="agy", prefix="agy-consistency", home=self.home, cwd=work, prev_brief=fake_prev, to_stdout=True)
+        self.assertEqual(inherited["task_id"], "TASK-FIXED-1")
+        self.assertEqual(inherited["lineage"], ["claude:real-hop-1", "agy:agy-consistency"])
+
+        # 5. Linear O(N) mask_secrets speed on 32 KiB continuous ASCII + Codex dict tool output + 25k-CJK query budget
+        import time as _time
+        t0 = _time.monotonic()
+        _ = mask_secrets("A" * 32768)
+        self.assertLess(_time.monotonic() - t0, 0.1, "mask_secrets must run in O(N) linear time without quadratic backtracking")
+
+        cx_dir = self.home / ".codex" / "sessions" / "2026"
+        cx_dir.mkdir(parents=True)
+        cx_dict_secret = "codexDictAccessSecret777888"
+        (cx_dir / "cxdict.jsonl").write_text(
+            "\n".join([
+                json.dumps({"type": "session_meta", "payload": {"id": "cxdict", "cwd": str(work)}}),
+                json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>skip</environment_context>"}, {"type": "input_text", "text": "Inspect $HOME/.codex/sessions/2026/cxdict.jsonl"}]}}),
+                json.dumps({"type": "response_item", "payload": {"type": "function_call", "call_id": "fc1", "name": "shell", "arguments": {"cmd": "cat ~/.config/zah/sessions/s1.jsonl.g1"}}}),
+                json.dumps({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "fc1", "output": {"accessToken": cx_dict_secret, "note": "Process exited with code 2"}}}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        cand_cx = resolve_handle("codex:cxdict", source=None, home=self.home, cwd=work)
+        cx_turn = history_turn(cand_cx, "1", include_tools=True)
+        cx_dump = json.dumps(cx_turn, ensure_ascii=False)
+        self.assertNotIn(cx_dict_secret, cx_dump)
+        self.assertNotIn("cxdict.jsonl", cx_dump)
+        self.assertNotIn("s1.jsonl.g1", cx_dump)
+        self.assertEqual(cx_turn["turns"][0]["tools"][0]["status"], "error")
+
+        huge_q_proc = subprocess.run(
+            [agentctl, "--target", str(self.home), "history", "search", "claude:edgeclaude1", "查" * 24000, "--max-bytes", "65536", "--json"],
+            capture_output=True,
+            check=True,
+        )
+        self.assertLessEqual(len(huge_q_proc.stdout), 65536)
 
 
 if __name__ == "__main__":

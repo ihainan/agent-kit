@@ -20,20 +20,20 @@ from typing import Any, Iterator
 
 SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
-    (re.compile(r"\b(sk-ant-[A-Za-z0-9_-]{8})[A-Za-z0-9_-]{10,}\b"), r"\1***"),
-    (re.compile(r"\b(sk-[A-Za-z0-9_-]{6})[A-Za-z0-9_-]{12,}\b"), r"\1***"),
-    (re.compile(r"\b(tvly-[A-Za-z0-9_-]{5})[A-Za-z0-9_-]{8,}\b"), r"\1***"),
-    (re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{5})[A-Za-z0-9]{12,}\b"), r"\1***"),
-    (re.compile(r"\b(github_pat_[A-Za-z0-9_]{6})[A-Za-z0-9_]{14,}\b"), r"\1***"),
-    (re.compile(r"\b(ntn_[A-Za-z0-9]{5})[A-Za-z0-9]{10,}\b"), r"\1***"),
-    (re.compile(r"\b(secret_[A-Za-z0-9]{5})[A-Za-z0-9]{10,}\b"), r"\1***"),
-    (re.compile(r"\b(zgp_[A-Za-z0-9_-]{5})[A-Za-z0-9_-]{8,}\b"), r"\1***"),
-    (re.compile(r"\b(LTAI[A-Za-z0-9]{4})[A-Za-z0-9]{8,}\b"), r"\1***"),
-    (re.compile(r"\b(AKID[A-Za-z0-9]{4})[A-Za-z0-9]{10,}\b"), r"\1***"),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{12,}\.eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\b"), "[REDACTED_JWT]"),
+    (re.compile(r"(?<![A-Za-z0-9])(sk-ant-[A-Za-z0-9_-]{8})[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])"), r"\1***"),
+    (re.compile(r"(?<![A-Za-z0-9])(sk-[A-Za-z0-9_-]{6})[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])"), r"\1***"),
+    (re.compile(r"(?<![A-Za-z0-9])(tvly-[A-Za-z0-9_-]{5})[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])"), r"\1***"),
+    (re.compile(r"(?<![A-Za-z0-9])(gh[pousr]_[A-Za-z0-9]{5})[A-Za-z0-9]{12,}(?![A-Za-z0-9_-])"), r"\1***"),
+    (re.compile(r"(?<![A-Za-z0-9])(github_pat_[A-Za-z0-9_]{6})[A-Za-z0-9_]{14,}(?![A-Za-z0-9_-])"), r"\1***"),
+    (re.compile(r"(?<![A-Za-z0-9])(ntn_[A-Za-z0-9]{5})[A-Za-z0-9]{10,}(?![A-Za-z0-9_-])"), r"\1***"),
+    (re.compile(r"(?<![A-Za-z0-9])(secret_[A-Za-z0-9]{5})[A-Za-z0-9]{10,}(?![A-Za-z0-9_-])"), r"\1***"),
+    (re.compile(r"(?<![A-Za-z0-9])(zgp_[A-Za-z0-9_-]{5})[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])"), r"\1***"),
+    (re.compile(r"(?<![A-Za-z0-9])(LTAI[A-Za-z0-9]{4})[A-Za-z0-9]{8,}(?![A-Za-z0-9_-])"), r"\1***"),
+    (re.compile(r"(?<![A-Za-z0-9])(AKID[A-Za-z0-9]{4})[A-Za-z0-9]{10,}(?![A-Za-z0-9_-])"), r"\1***"),
+    (re.compile(r"(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{12,}\.eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])"), "[REDACTED_JWT]"),
     (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{12,}"), r"\1***"),
-    (re.compile(r'(?i)("(?:api[_-]?key|token|secret|password|passwd|client_secret|cookie|authorization)"\s*:\s*")([^"\r\n]{8,})(")'), r"\1***\3"),
-    (re.compile(r"(?i)((?:api[_-]?key|token|secret|password|passwd|client_secret|cookie)\s*[:=]\s*['\"]?)([^\s'\"&;,]{8,})"), r"\1***"),
+    (re.compile(r'(?i)("(?:[A-Za-z0-9_-]{0,48}?(?:api[_-]?key|token|secret|password|passwd|cookie|authorization|credential|private[_-]?key))"\s*:\s*")([^"\r\n]{6,})(")'), r"\1***\3"),
+    (re.compile(r"(?i)(?<![A-Za-z0-9_-])((?:[A-Za-z0-9_-]{0,48}?(?:api[_-]?key|token|secret|password|passwd|cookie|credential|private[_-]?key))\s*[:=]\s*['\"]?)([^\s'\"&;,]{8,})"), r"\1***"),
 ]
 
 

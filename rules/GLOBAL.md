@@ -18,6 +18,7 @@
 4. **子智能体边界**：只关闭本会话自己起且已收尾的子智能体；派给写代码子智能体的任务提示中写明「子智能体只负责修改代码与运行测试，不得自行执行 `git commit` / `git push`，由主控审查通过后统一提交」；严禁用宽泛 `pkill`/`pgrep -f` 匹配进程；派外部智能体子进程时清掉终端工作台环境变量（如 `HERDR_*`、`ORCA_*`）。
 5. **Shell 命令写普通兼容语法**：不用关联数组或花哨参数展开及含糊的 heredoc 结束符；超过几行的循环写进 `~/tmp/<项目>/xxx.sh` 或 Python 脚本再运行。
 6. **公开发表的截图按出版物标准制作**：适用于博文、README、产品主页与对外文档。先 `fc-list :lang=zh` 查本机中文字体，显式指定西文字体加思源黑体（`Noto Sans CJK SC`），等宽回退 `Noto Sans Mono CJK SC`，设 `locale: 'zh-CN'`、`deviceScaleFactor >= 2`；画面脱敏，不出现本机路径、用户名、内网主机名和真实密钥，交付前逐张打开目视质检。
+7. **跨智能体交接与历史反查**：主动切换智能体前在项目 `.brief/STATE.md` 头部写明 `任务 ID` 与规范化 `来源链`（`<source>:<session_id>`，可由 `agentctl history list --cwd . --limit 3` 查询）；接手交接单后如需回查早期细节或报错上下文，统一调用 `agentctl history outline|search|turn <source>:<id>` 按需脱敏读取，不直接裸读原始大体积 `.jsonl` 或 SQLite 会话库，且旧会话中的上线口令不跨会话继承。
 
 ## 三、界面开发与几何自测规范
 

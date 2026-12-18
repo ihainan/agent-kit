@@ -1,31 +1,52 @@
 ---
 name: agent-handoff
-description: Extract a secret-masked task handoff brief (HANDOFF.md) offline from local Claude Code, Antigravity (AGY), Codex CLI, OpenCode, Pi, or zah session logs. Use when switching coding agents mid-task, resuming a disconnected/quota-exhausted session, or inspecting recent cross-agent work in a repository.
+description: Extract a secret-masked task handoff brief (HANDOFF.md) and drill down into historical conversations across Claude Code, Antigravity (AGY), Codex CLI, OpenCode, Pi, and zah (`agentctl handoff` & `agentctl history`). Use when switching coding agents mid-task, resuming an interrupted session, or searching past decisions and tool errors across any local coding agent.
 ---
 
-# Cross-Agent Task Handoff Skill
+# Cross-Agent Task Handoff & Unified Session History Skill
 
-Extracts compact, secret-masked `HANDOFF.md` summaries (`0600`) from local session logs across **Claude Code, AGY, Codex CLI, OpenCode, Pi, and `zah`** without requiring network or LLM calls by default (optional `--summarize` condenses long uncompacted transcripts via an OpenAI-compatible endpoint).
+Provides a two-tier progressive workflow across **Claude Code, AGY, Codex CLI, OpenCode, Pi, and `zah`** without ever reading raw unmasked `.jsonl` or SQLite session files directly:
 
-## Commands
+1. **Tier 1 (Push — `agentctl handoff` / `.brief/STATE.md`)**: Compact 1-page `0600` brief carrying the latest user directives, initial task anchor, stage summary, status-tagged tool trail, Git working-tree digest, and canonical session handle `<source>:<session_id>` (plus multi-hop lineage chain `claude:<A> -> agy:<B>`).
+2. **Tier 2 (Pull — `agentctl history`)**: Streaming, secret-masked, byte-budgeted (`--max-bytes`, default 16 KiB, max 64 KiB) drill-down across all 6 agent formats (`list`, `outline`, `search`, `turn`).
+
+## 1. Extract Handoff Brief (`agentctl handoff`)
 
 ```bash
-# Extract handoff from the latest session in the current working directory
-python3 ~/.agent-kit/bin/agentctl handoff --from claude --cwd .
-python3 ~/.agent-kit/bin/agentctl handoff --from agy --cwd .
-python3 ~/.agent-kit/bin/agentctl handoff --from codex --cwd .
-python3 ~/.agent-kit/bin/agentctl handoff --from opencode --cwd .
-python3 ~/.agent-kit/bin/agentctl handoff --from pi --cwd .
-python3 ~/.agent-kit/bin/agentctl handoff --from zah --cwd .
+# Extract handoff from the latest session matching current working directory
+agentctl handoff --from claude --cwd .
+agentctl handoff --from agy --cwd .
+agentctl handoff --from codex --cwd .
+agentctl handoff --from opencode --cwd .
+agentctl handoff --from pi --cwd .
+agentctl handoff --from zah --cwd .
 
-# Specify an explicit session ID prefix and output path
-python3 ~/.agent-kit/bin/agentctl handoff --from claude 2698a129 -o ~/tmp/handoff-2698a129.md
-
-# Optional LLM summarization (reads ~/.config/agent-secrets/handoff-llm.env; falls back offline on failure)
-python3 ~/.agent-kit/bin/agentctl handoff --from claude --cwd . --summarize
+# Inherit task ID & lineage chain from a prior handoff brief (A -> B -> C)
+agentctl handoff --from agy --cwd . --prev-brief ~/tmp/agent-handoffs/handoff-claude-2698a129.md
 ```
 
-## Safety Rules
+When writing a planned checkpoint `.brief/STATE.md` manually before switching tools, always include `任务 ID` and `来源链: <source>:<full_session_id>` in the header (discoverable via `agentctl history list --cwd . --limit 3`).
 
-1. Confirm the previous agent process and its background commands have stopped before editing files in the same Git worktree.
-2. Historical user approvals recorded in old sessions (such as production deployment approvals) are context only and never carry over automatically.
+## 2. Drill Down into Any Agent's History (`agentctl history`)
+
+Never `cat` or `grep` raw `~/.claude/projects/*.jsonl`, `transcript_full.jsonl`, `.harness/sessions/*.g*`, or `opencode.db` directly. Always query through `agentctl history`:
+
+```bash
+# 1. Discover recent sessions across all 6 agents in current repo (or --any-cwd)
+agentctl history list --cwd . --limit 10
+
+# 2. View turn-by-turn table of contents (#1..#N) without blowing up context
+agentctl history outline claude:2698a129 --last 20
+
+# 3. Case-insensitive search across conversation text (add --include-tools for tool args/errors)
+agentctl history search claude:2698a129 "migration" --include-tools
+
+# 4. Read exact turn range (#1 for original prompt, #12-14 for mid-session decision)
+agentctl history turn claude:2698a129 12-14 --include-tools
+```
+
+## 3. Mandatory Safety Rules
+
+1. Confirm the previous agent process and its background jobs have stopped before modifying files in the same worktree.
+2. Inspect `git status -sb` and `git diff --stat` to check working-tree files, and optionally run `agentctl handoff <source>:<id> --cwd . --stdout --json` to confirm `git_digest` still matches the composite staged + unstaged + untracked digest recorded in the brief.
+3. Historical user approvals (such as production deployment approvals) and historical shell commands are read-only context and **never** carry over as execution authorization.
