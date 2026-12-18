@@ -603,6 +603,12 @@ class AgentKitTests(unittest.TestCase):
         (vendored_clone / ".git").mkdir(parents=True)
         (vendored_clone / "CLAUDE.md").write_text("# Upstream\n- A\n", encoding="utf-8")
         (vendored_clone / "AGENTS.md").write_text("# Upstream\n- B\n", encoding="utf-8")
+        # OpenClaw runtime persona template dir (SOUL.md + IDENTITY.md + AGENTS.md) must also be skipped
+        persona_tpl = r_old / "custom-persona"
+        persona_tpl.mkdir()
+        (persona_tpl / "SOUL.md").write_text("# Soul\n", encoding="utf-8")
+        (persona_tpl / "IDENTITY.md").write_text("# Identity\n", encoding="utf-8")
+        (persona_tpl / "AGENTS.md").write_text("# Persona workspace\n", encoding="utf-8")
 
         # Configure workspace_dirs in local/host.json and run audit
         (self.local_dir / "host.json").write_text(json.dumps({"workspace_dirs": [str(ws)]}), encoding="utf-8")

@@ -271,6 +271,7 @@ SKIP_SCAN_DIRS = {
     "worktrees",
     "Archived",
     "References",
+    "agent-templates",
 }
 
 
@@ -332,7 +333,8 @@ def _scan_rule_dirs_in_repo(repo_root: Path, max_depth: int = 3) -> list[Path]:
     hits: list[Path] = []
 
     def walk(cur: Path, depth: int) -> None:
-        has_rule = any(_safe_exists(cur / fn) or _safe_is_symlink(cur / fn) for fn in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"))
+        is_persona_template = depth > 0 and _safe_exists(cur / "SOUL.md") and _safe_exists(cur / "IDENTITY.md")
+        has_rule = (not is_persona_template) and any(_safe_exists(cur / fn) or _safe_is_symlink(cur / fn) for fn in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"))
         if has_rule:
             hits.append(cur)
         if depth >= max_depth:
