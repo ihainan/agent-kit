@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import difflib
+import hashlib
 import json
 import os
 import re
@@ -11,6 +13,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from .autosync import install_git_hooks
 from .common import (
     atomic_write_text,
     compute_no_proxy,
@@ -20,6 +23,7 @@ from .common import (
     expand_home_vars,
     file_lock,
     load_host_profile,
+    mask_secrets,
     strip_jsonc_comments,
 )
 
@@ -53,24 +57,101 @@ def load_mcp_catalog(kit_root: Path, home: Path, local_dir: Path) -> dict[str, d
     return expand_home_vars(servers, home)
 
 
-def load_managed_state_by_agent(state_file: Path) -> dict[str, set[str]]:
+def build_rule_managed_banner(agent: str) -> str:
+    return (
+        "<!-- MANAGED BY AGENTCTL — DO NOT EDIT THIS GENERATED FILE DIRECTLY.\n"
+        "Route global rule & memory updates to the canonical sources below, then run `~/.agent-kit/bin/agentctl sync`:\n"
+        "1. Cross-host zero-secret engineering rules -> ~/.agent-kit/rules/GLOBAL.md\n"
+        "2. Machine-private rules (internal hosts/IPs/paths) -> ~/.config/agent-kit/local/rules/GLOBAL.local.md\n"
+        f"3. Agent-specific delta for {agent} -> ~/.agent-kit/rules/overlays/{agent}.md\n"
+        "4. Project-specific operational memory -> ~/.agents/memory/ (via `agentctl memory link`)\n"
+        "Direct edits to this file block automatic overwrite on the next `agentctl sync` until reconciled. -->"
+    )
+
+
+def compile_global_rule(kit_root: Path, local_dir: Path, agent: str, *, include_banner: bool = True) -> str:
+    global_base = (kit_root / "rules" / "GLOBAL.md").read_text(encoding="utf-8").strip()
+    local_global_path = local_dir / "rules" / "GLOBAL.local.md"
+    local_global = local_global_path.read_text(encoding="utf-8").strip() if local_global_path.is_file() else ""
+    parts: list[str] = [build_rule_managed_banner(agent)] if include_banner else []
+    parts.append(global_base)
+    if local_global:
+        parts.append(local_global)
+    ov = kit_root / "rules" / "overlays" / f"{agent}.md"
+    if ov.is_file():
+        parts.append(ov.read_text(encoding="utf-8").strip())
+    lov = local_dir / "rules" / "overlays" / f"{agent}.md"
+    if lov.is_file():
+        parts.append(lov.read_text(encoding="utf-8").strip())
+    return "\n\n".join(p for p in parts if p) + "\n"
+
+
+def compute_rule_drift_diff(baseline: str, actual: str, label: str, max_lines: int = 22) -> str:
+    diff_lines = list(
+        difflib.unified_diff(
+            baseline.splitlines(),
+            actual.splitlines(),
+            fromfile="last-synced-baseline",
+            tofile=label,
+            lineterm="",
+            n=1,
+        )
+    )
+    if not diff_lines:
+        return "(whitespace or encoding difference)"
+    shown = diff_lines[:max_lines]
+    if len(diff_lines) > max_lines:
+        shown.append(f"... ({len(diff_lines) - max_lines} more diff lines omitted)")
+    return mask_secrets("\n".join(shown))
+
+
+def load_full_managed_state(state_file: Path) -> tuple[dict[str, set[str]], dict[str, dict[str, str]]]:
     if not state_file.is_file():
-        return {}
+        return {}, {}
     raw = json.loads(state_file.read_text(encoding="utf-8"))
     by_ag = raw.get("managed_by_agent")
     if isinstance(by_ag, dict):
-        return {str(k): set(v or []) for k, v in by_ag.items()}
-    legacy = set(raw.get("managed_servers") or [])
-    return {ag: set(legacy) for ag in RULE_TARGETS} if legacy else {}
+        mcp_map = {str(k): set(v or []) for k, v in by_ag.items()}
+    else:
+        legacy = set(raw.get("managed_servers") or [])
+        mcp_map = {ag: set(legacy) for ag in RULE_TARGETS} if legacy else {}
+    raw_rules = raw.get("compiled_rules")
+    compiled_rules: dict[str, dict[str, str]] = {}
+    if isinstance(raw_rules, dict):
+        for k, v in raw_rules.items():
+            if isinstance(v, dict) and isinstance(v.get("sha256"), str):
+                compiled_rules[str(k)] = {
+                    "path": str(v.get("path") or ""),
+                    "sha256": str(v["sha256"]),
+                    "content": str(v.get("content") or ""),
+                }
+    return mcp_map, compiled_rules
+
+
+def load_managed_state_by_agent(state_file: Path) -> dict[str, set[str]]:
+    mcp_map, _ = load_full_managed_state(state_file)
+    return mcp_map
 
 
 def save_managed_state_by_agent(state_file: Path, by_agent: dict[str, set[str]], dry_run: bool) -> None:
+    _, existing_rules = load_full_managed_state(state_file)
+    save_full_managed_state(state_file, by_agent, existing_rules, dry_run=dry_run)
+
+
+def save_full_managed_state(
+    state_file: Path,
+    by_agent: dict[str, set[str]],
+    compiled_rules: dict[str, dict[str, str]],
+    dry_run: bool,
+) -> None:
     all_union = sorted({s for v in by_agent.values() for s in v})
     payload = json.dumps(
         {
             "managed_servers": all_union,
             "managed_by_agent": {k: sorted(v) for k, v in sorted(by_agent.items())},
+            "compiled_rules": {k: compiled_rules[k] for k in sorted(compiled_rules)},
         },
+        ensure_ascii=False,
         indent=2,
     ) + "\n"
     atomic_write_text(state_file, payload, default_mode=0o600, preserve_mode=False, forbid_symlink=True, dry_run=dry_run)
@@ -215,6 +296,8 @@ def sync_all(
     reset_mcp: bool = False,
     adopt: bool = False,
     force_claude: bool = False,
+    force_rules: bool = False,
+    install_hooks: bool | None = None,
     opencode_major: int | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
@@ -222,39 +305,66 @@ def sync_all(
     backup_dir = state_dir / "backups"
     lock_path = state_dir / "sync.lock"
     state_file = state_dir / "managed-state.json"
+    drift_alert_file = state_dir / "drift-alert.txt"
 
     profile = load_host_profile(kit_root, home, role, local_dir)
     effective_role = profile["role"]
     active_agents: list[str] = profile.get("agents", list(RULE_TARGETS.keys()))
     preferred_path = compute_preferred_path(home)
     no_proxy = compute_no_proxy(profile)
-    report: dict[str, Any] = {"role": effective_role, "target": str(home), "updated": [], "warnings": []}
+    report: dict[str, Any] = {
+        "role": effective_role,
+        "target": str(home),
+        "updated": [],
+        "warnings": [],
+        "drifted_rules": [],
+        "hooks_installed": [],
+    }
 
     with file_lock(lock_path):
-        # 1. Global rules compilation
-        global_base = (kit_root / "rules" / "GLOBAL.md").read_text(encoding="utf-8").strip()
-        local_global_path = local_dir / "rules" / "GLOBAL.local.md"
-        local_global = local_global_path.read_text(encoding="utf-8").strip() if local_global_path.is_file() else ""
+        managed_by_agent, compiled_rules = load_full_managed_state(state_file)
 
+        # 1. Global rules compilation with SHA-256 baseline drift protection
         for agent in active_agents:
             rel_target = RULE_TARGETS.get(agent)
             if not rel_target:
                 continue
-            parts = [global_base]
-            if local_global:
-                parts.append(local_global)
-            ov = kit_root / "rules" / "overlays" / f"{agent}.md"
-            if ov.is_file():
-                parts.append(ov.read_text(encoding="utf-8").strip())
-            lov = local_dir / "rules" / "overlays" / f"{agent}.md"
-            if lov.is_file():
-                parts.append(lov.read_text(encoding="utf-8").strip())
-            compiled = "\n\n".join(p for p in parts if p) + "\n"
+            compiled = compile_global_rule(kit_root, local_dir, agent, include_banner=True)
             if len(compiled.encode("utf-8")) >= 23500:
                 raise RuntimeError(f"Compiled rule for {agent} exceeds 23,500-byte safety limit ({len(compiled.encode('utf-8'))} B)")
+            new_sha = hashlib.sha256(compiled.encode("utf-8")).hexdigest()
             out_path = home / rel_target
+            prev_entry = compiled_rules.get(agent)
+
+            if out_path.is_file() and prev_entry and not force_rules:
+                disk_txt = out_path.read_text(encoding="utf-8", errors="replace")
+                disk_sha = hashlib.sha256(disk_txt.encode("utf-8")).hexdigest()
+                prev_sha = prev_entry.get("sha256", "")
+                if disk_sha != new_sha and disk_sha != prev_sha:
+                    diff_preview = compute_rule_drift_diff(prev_entry.get("content", ""), disk_txt, str(out_path))
+                    report["drifted_rules"].append({"agent": agent, "path": str(out_path), "diff": diff_preview})
+                    report["warnings"].append(
+                        f"Skipped overwriting {out_path}: direct local edits detected since last sync. "
+                        f"Move kept rules into ~/.agent-kit/rules/GLOBAL.md or {local_dir / 'rules/GLOBAL.local.md'}, "
+                        f"then run 'agentctl sync --force-rules' (run 'agentctl audit' to inspect diff)."
+                    )
+                    continue
+
             if atomic_write_text(out_path, compiled, backup_dir=backup_dir, dry_run=dry_run):
                 report["updated"].append(str(out_path))
+            if not dry_run:
+                compiled_rules[agent] = {"path": str(out_path), "sha256": new_sha, "content": compiled}
+
+        if not dry_run:
+            if report["drifted_rules"]:
+                drifted_paths = ", ".join(d["path"] for d in report["drifted_rules"])
+                alert_msg = (
+                    f"[agent-kit] Unmerged direct edits detected in compiled global rule file(s): {drifted_paths}. "
+                    "Run 'agentctl audit' to inspect diff and reconcile.\n"
+                )
+                atomic_write_text(drift_alert_file, alert_msg, default_mode=0o600, preserve_mode=False, forbid_symlink=True)
+            elif drift_alert_file.exists():
+                drift_alert_file.unlink()
 
         # Mount AGY memory index if configured and file exists
         mem_idx = profile.get("memory_index")
@@ -335,6 +445,7 @@ def sync_all(
         if cache_root:
             env_lines.append(f'export GOTMPDIR="{cache_root}/gotmp"')
             env_lines.append(f'export GOCACHE="{cache_root}/go-build"')
+        env_lines.append('case "$-" in *i*) [ -s "$HOME/.config/agent-kit/drift-alert.txt" ] && cat "$HOME/.config/agent-kit/drift-alert.txt" >&2 ;; esac')
         env_sh = state_dir / "env.sh"
         if atomic_write_text(env_sh, "\n".join(env_lines) + "\n", backup_dir=backup_dir, dry_run=dry_run):
             report["updated"].append(str(env_sh))
@@ -360,7 +471,6 @@ def sync_all(
 
         # 6. MCP compilation across all 6 target agents
         catalog = load_mcp_catalog(kit_root, home, local_dir)
-        managed_by_agent = load_managed_state_by_agent(state_file)
         cat_keys = set(catalog.keys())
 
         def role_default_enabled(srv_name: str) -> bool:
@@ -567,7 +677,12 @@ def sync_all(
                 report["updated"].append(str(mpath))
             managed_by_agent[agent_key] = set(cat_keys)
 
-        save_managed_state_by_agent(state_file, managed_by_agent, dry_run=dry_run)
+        save_full_managed_state(state_file, managed_by_agent, compiled_rules, dry_run=dry_run)
+
+        should_install_hooks = (home.resolve() == Path.home().resolve()) if install_hooks is None else bool(install_hooks)
+        if not dry_run and should_install_hooks and (kit_root / ".git" / "hooks").is_dir():
+            hook_rep = install_git_hooks(kit_root)
+            report["hooks_installed"] = hook_rep["installed"]
     return report
 
 

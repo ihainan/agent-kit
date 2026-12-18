@@ -19,6 +19,7 @@
 5. **Shell 命令写普通兼容语法**：不用关联数组或花哨参数展开及含糊的 heredoc 结束符；超过几行的循环写进 `~/tmp/<项目>/xxx.sh` 或 Python 脚本再运行。
 6. **公开发表的截图按出版物标准制作**：适用于博文、README、产品主页与对外文档。先 `fc-list :lang=zh` 查本机中文字体，显式指定西文字体加思源黑体（`Noto Sans CJK SC`），等宽回退 `Noto Sans Mono CJK SC`，设 `locale: 'zh-CN'`、`deviceScaleFactor >= 2`；画面脱敏，不出现本机路径、用户名、内网主机名和真实密钥，交付前逐张打开目视质检。
 7. **跨智能体交接与历史反查**：主动切换智能体前在项目 `.brief/STATE.md` 头部写明 `任务 ID` 与规范化 `来源链`（`<source>:<session_id>`，可由 `agentctl history list --cwd . --limit 3` 查询）；接手交接单后如需回查早期细节或报错上下文，统一调用 `agentctl history outline|search|turn <source>:<id>` 按需脱敏读取，不直接裸读原始大体积 `.jsonl` 或 SQLite 会话库，且旧会话中的上线口令不跨会话继承。
+8. **全局规则与记忆写入分流**：所有客户端全局规则文件（`~/.claude/CLAUDE.md`、`~/.gemini/GEMINI.md`、`~/.codex/AGENTS.md` 等）均由 `agentctl sync` 编译生成，严禁直接手改：跨机零隐私通用规范写 `~/.agent-kit/rules/GLOBAL.md`，含内网域名/IP/本机路径的机器私有规范写 `~/.config/agent-kit/local/rules/GLOBAL.local.md`，单一工具专属差异写 `~/.agent-kit/rules/overlays/<agent>.md`，具体项目经验写共享项目记忆目录；修改上述规则或 MCP 源文件后同一轮必须紧跟执行 `~/.agent-kit/bin/agentctl sync` 同步六端。
 
 ## 三、界面开发与几何自测规范
 

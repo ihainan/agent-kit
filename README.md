@@ -9,7 +9,7 @@ Zero-dependency configuration compiler, environment auditor, and cross-agent ses
 
 ## Overview
 
-- **Single-source rule compilation and ancestor-walk convergence**: Compiles `rules/GLOBAL.md`, thin per-agent overlays (`rules/overlays/<agent>.md`), and optional machine-private rules (`GLOBAL.local.md`) into native global configuration files. For project repositories, `agentctl align-repo` and `agentctl audit` enforce `AGENTS.md` as the sole regular file (`< 18 KB` target, `24 KB` hard cap) paired with a same-directory relative symlink `CLAUDE.md -> AGENTS.md`, eliminating parent-directory `CLAUDE.md` shadowing in Claude Code and duplicate `GEMINI.md` loading in Antigravity.
+- **Single-source rule compilation, drift protection, and ancestor-walk convergence**: Compiles `rules/GLOBAL.md`, thin per-agent overlays (`rules/overlays/<agent>.md`), and optional machine-private rules (`GLOBAL.local.md`) into native global configuration files with a top-of-file routing banner and SHA-256 baseline drift protection (preventing silent overwrites if an agent or CLI directly edits `~/.claude/CLAUDE.md`). For project repositories, `agentctl align-repo` and `agentctl audit` enforce `AGENTS.md` as the sole regular file (`< 18 KB` target, `24 KB` hard cap) paired with a same-directory relative symlink `CLAUDE.md -> AGENTS.md`, eliminating parent-directory `CLAUDE.md` shadowing in Claude Code and duplicate `GEMINI.md` loading in Antigravity.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/rule-hierarchy-dark.svg">
@@ -42,6 +42,7 @@ Prerequisites: `git` and `python3 >= 3.11` on Linux or macOS.
 ```bash
 git clone https://github.com/ihainan/agent-kit.git ~/.agent-kit
 ~/.agent-kit/bin/agentctl sync --role dev-primary   # or --role macos
+~/.agent-kit/bin/agentctl auto-sync enable          # optional per-host background sync
 ~/.agent-kit/bin/agentctl doctor
 ~/.agent-kit/bin/agentctl audit
 ```
@@ -49,7 +50,12 @@ git clone https://github.com/ihainan/agent-kit.git ~/.agent-kit
 Common day-to-day commands (add `~/.agent-kit/bin` to `PATH` or symlink `agentctl` into `~/.local/bin`):
 
 ```bash
-# Audit global skills, rule budgets, and repository AGENTS.md alignment with fix commands
+# Enable, inspect, or disable per-host automatic sync (Git hooks + Linux crontab / macOS LaunchAgent)
+agentctl auto-sync status
+agentctl auto-sync enable --interval 5
+agentctl auto-sync disable
+
+# Audit global skills, rule drift, and repository AGENTS.md alignment with fix commands
 agentctl audit --cwd ~/workspace
 
 # Converge a repository onto AGENTS.md + relative symlink CLAUDE.md -> AGENTS.md

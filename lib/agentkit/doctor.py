@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -20,7 +21,13 @@ from .common import (
     mask_secrets,
     strip_jsonc_comments,
 )
-from .sync_mcp import RULE_TARGETS, load_mcp_catalog
+from .sync_mcp import (
+    RULE_TARGETS,
+    compile_global_rule,
+    compute_rule_drift_diff,
+    load_full_managed_state,
+    load_mcp_catalog,
+)
 
 
 def expand_agy_includes(text: str, base_dir: Path, _seen: set[str] | None = None) -> str:
@@ -48,10 +55,11 @@ def run_doctor(kit_root: Path, *, home: Path, local_dir: Path, role: str | None 
     def record(name: str, status: str, detail: str) -> None:
         checks.append({"name": name, "status": status, "detail": detail})
 
-    # 1. Rule & skill size budgets
+    # 1. Rule & skill size budgets + compiled global rule drift check
     rule_errors: list[str] = []
     rule_warns: list[str] = []
     total_rule_bytes = 0
+    _, compiled_rules_state = load_full_managed_state(home / ".config" / "agent-kit" / "managed-state.json")
     for agent in profile.get("agents", list(RULE_TARGETS.keys())):
         rel = RULE_TARGETS.get(agent)
         if not rel:
@@ -60,7 +68,14 @@ def run_doctor(kit_root: Path, *, home: Path, local_dir: Path, role: str | None 
         if not p.is_file():
             rule_warns.append(f"Missing {p} (run agentctl sync)")
             continue
-        txt = expand_agy_includes(p.read_text(encoding="utf-8"), p.parent)
+        raw_rule = p.read_text(encoding="utf-8", errors="replace")
+        prev_entry = compiled_rules_state.get(agent)
+        if prev_entry:
+            disk_sha = hashlib.sha256(raw_rule.encode("utf-8")).hexdigest()
+            exp_sha = hashlib.sha256(compile_global_rule(kit_root, local_dir, agent).encode("utf-8")).hexdigest()
+            if disk_sha != prev_entry.get("sha256") and disk_sha != exp_sha:
+                rule_warns.append(f"{p} has unmerged direct local edits (run 'agentctl audit')")
+        txt = expand_agy_includes(raw_rule, p.parent)
         sz = len(txt.encode("utf-8"))
         if sz >= 23500:
             rule_errors.append(f"{p} is {sz} B (>= 23,500 B single-file limit)")
@@ -299,19 +314,7 @@ def _is_secondary_git_worktree(repo_dir: Path) -> bool:
 
 
 def _compile_expected_global_rule(kit_root: Path, local_dir: Path, agent: str) -> str:
-    global_base = (kit_root / "rules" / "GLOBAL.md").read_text(encoding="utf-8").strip()
-    local_global_path = local_dir / "rules" / "GLOBAL.local.md"
-    local_global = local_global_path.read_text(encoding="utf-8").strip() if local_global_path.is_file() else ""
-    parts = [global_base]
-    if local_global:
-        parts.append(local_global)
-    ov = kit_root / "rules" / "overlays" / f"{agent}.md"
-    if ov.is_file():
-        parts.append(ov.read_text(encoding="utf-8").strip())
-    lov = local_dir / "rules" / "overlays" / f"{agent}.md"
-    if lov.is_file():
-        parts.append(lov.read_text(encoding="utf-8").strip())
-    return "\n\n".join(p for p in parts if p) + "\n"
+    return compile_global_rule(kit_root, local_dir, agent, include_banner=True)
 
 
 def _safe_exists(p: Path) -> bool:
@@ -387,6 +390,7 @@ def run_config_audit(
 
     # --- G1. Global compiled rule drift ---
     global_sizes: dict[str, int] = {}
+    _, compiled_rules_state = load_full_managed_state(home / ".config" / "agent-kit" / "managed-state.json")
     for ag in active_agents:
         rel = RULE_TARGETS.get(ag)
         if not rel:
@@ -399,14 +403,27 @@ def run_config_audit(
         actual = p.read_text(encoding="utf-8", errors="replace")
         global_sizes[ag] = len(expand_agy_includes(actual, p.parent).encode("utf-8"))
         if actual != expected:
-            add(
-                "warn",
-                "global",
-                "global_rule_drift",
-                str(p),
-                f"{ag} 全局规则与源码模板不一致（可能被手工改写或尚未同步）",
-                f"如需保留手工条款请移入 {local_dir / 'rules/GLOBAL.local.md'}，然后执行: agentctl sync",
-            )
+            actual_sha = hashlib.sha256(actual.encode("utf-8")).hexdigest()
+            prev_entry = compiled_rules_state.get(ag)
+            if prev_entry and actual_sha != prev_entry.get("sha256"):
+                diff_snip = compute_rule_drift_diff(prev_entry.get("content", expected), actual, str(p), max_lines=16)
+                add(
+                    "error",
+                    "global",
+                    "compiled_rule_drifted",
+                    str(p),
+                    f"{ag} 全局规则存在未收编的外部直接修改（agentctl sync 已暂停覆盖该文件）：\n{diff_snip}",
+                    f"将需保留的新增条款移入 {kit_root / 'rules/GLOBAL.md'}（跨机零隐私）或 {local_dir / 'rules/GLOBAL.local.md'}（本机私有），然后执行: agentctl sync --force-rules",
+                )
+            else:
+                add(
+                    "warn",
+                    "global",
+                    "global_rule_drift",
+                    str(p),
+                    f"{ag} 全局规则尚未同步最新源码模板",
+                    "agentctl sync",
+                )
 
     # --- G2. Global & project-scoped MCP hygiene across all 6 CLIs ---
     catalog = load_mcp_catalog(kit_root, home, local_dir)

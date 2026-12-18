@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import sqlite3
 import stat
 import subprocess
@@ -18,6 +19,15 @@ from pathlib import Path
 KIT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(KIT_ROOT / "lib"))
 
+from agentkit.autosync import (  # noqa: E402
+    LAUNCHD_LABEL,
+    auto_sync_status,
+    disable_auto_sync,
+    enable_auto_sync,
+    git_hooks_status,
+    install_git_hooks,
+    remove_git_hooks,
+)
 from agentkit.common import mask_secrets, strip_jsonc_comments  # noqa: E402
 from agentkit.doctor import run_config_audit, run_doctor, run_privacy_check  # noqa: E402
 from agentkit.handoff import generate_handoff  # noqa: E402
@@ -675,6 +685,89 @@ class AgentKitTests(unittest.TestCase):
         self.assertIn("reverse_skill_symlink", sk_codes)
         self.assertIn("indirect_cli_skill_symlink", sk_codes)
         self.assertIn("duplicate_skill_real_dirs", sk_codes)
+
+    def test_global_rule_drift_guard_and_git_hooks_and_autosync(self) -> None:
+        # 1. Initial sync writes MANAGED BY AGENTCTL routing banner and records SHA-256 baseline
+        rep0 = sync_all(KIT_ROOT, home=self.home, local_dir=self.local_dir, role="dev-primary", opencode_major=2)
+        self.assertEqual(rep0["drifted_rules"], [])
+        claude_rule = self.home / ".claude" / "CLAUDE.md"
+        agy_rule = self.home / ".gemini" / "GEMINI.md"
+        self.assertTrue(claude_rule.read_text(encoding="utf-8").startswith("<!-- MANAGED BY AGENTCTL"))
+        self.assertIn("~/.agent-kit/rules/GLOBAL.md", claude_rule.read_text(encoding="utf-8"))
+
+        # 2. Simulate CLI directly appending a line to ~/.claude/CLAUDE.md while local/rules/GLOBAL.local.md also updates
+        claude_rule.write_text(
+            claude_rule.read_text(encoding="utf-8") + "\n- Direct CLI-appended rule that must not be lost\n",
+            encoding="utf-8",
+        )
+        local_rules_dir = self.local_dir / "rules"
+        local_rules_dir.mkdir(parents=True, exist_ok=True)
+        (local_rules_dir / "GLOBAL.local.md").write_text("## Local Rule\n\n- Canonical local host rule\n", encoding="utf-8")
+
+        rep1 = sync_all(KIT_ROOT, home=self.home, local_dir=self.local_dir, role="dev-primary", opencode_major=2)
+        # Clean endpoint (AGY) updated immediately; drifted endpoint (Claude) preserved & flagged!
+        self.assertIn("Canonical local host rule", agy_rule.read_text(encoding="utf-8"))
+        self.assertIn("Direct CLI-appended rule that must not be lost", claude_rule.read_text(encoding="utf-8"))
+        self.assertNotIn("Canonical local host rule", claude_rule.read_text(encoding="utf-8"))
+        self.assertEqual(len(rep1["drifted_rules"]), 1)
+        self.assertEqual(rep1["drifted_rules"][0]["agent"], "claude")
+        drift_alert = self.home / ".config" / "agent-kit" / "drift-alert.txt"
+        self.assertTrue(drift_alert.is_file())
+        self.assertEqual(stat.S_IMODE(drift_alert.stat().st_mode), 0o600)
+
+        # 3. Audit pinpoints ONLY the unauthorized line against the last-synced baseline
+        aud = run_config_audit(KIT_ROOT, home=self.home, local_dir=self.local_dir, role="dev-primary")
+        drift_findings = [f for f in aud["findings"] if f["code"] == "compiled_rule_drifted"]
+        self.assertEqual(len(drift_findings), 1)
+        self.assertEqual(drift_findings[0]["severity"], "error")
+        self.assertIn("+ - Direct CLI-appended rule that must not be lost", drift_findings[0]["issue"].replace("+- ", "+ - "))
+
+        # 4. Reconciling with force_rules=True backs up drifted file, updates Claude, and clears drift-alert.txt
+        rep2 = sync_all(KIT_ROOT, home=self.home, local_dir=self.local_dir, role="dev-primary", opencode_major=2, force_rules=True)
+        self.assertEqual(rep2["drifted_rules"], [])
+        self.assertFalse(drift_alert.exists())
+        self.assertIn("Canonical local host rule", claude_rule.read_text(encoding="utf-8"))
+        self.assertNotIn("Direct CLI-appended rule that must not be lost", claude_rule.read_text(encoding="utf-8"))
+        backups = list((self.home / ".config" / "agent-kit" / "backups").glob("CLAUDE.md.*.bak"))
+        self.assertGreaterEqual(len(backups), 1)
+
+        # 5. Git hooks respect custom user hooks and install managed hooks cleanly
+        fake_kit = Path(self.tmp.name) / "fake-kit"
+        (fake_kit / ".git" / "hooks").mkdir(parents=True)
+        (fake_kit / "bin").mkdir()
+        (fake_kit / "bin" / "agentctl").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        custom_hook = fake_kit / ".git" / "hooks" / "post-commit"
+        custom_hook.write_text("#!/bin/sh\necho custom\n", encoding="utf-8")
+
+        h_rep = install_git_hooks(fake_kit)
+        self.assertIn("post-commit", h_rep["preserved_custom"])
+        self.assertIn("post-merge", h_rep["installed"])
+        h_st = git_hooks_status(fake_kit)
+        self.assertEqual(h_st["post-commit"], "custom")
+        self.assertEqual(h_st["post-merge"], "installed")
+        removed = remove_git_hooks(fake_kit)
+        self.assertIn("post-merge", removed)
+        self.assertTrue(custom_hook.is_file(), "Custom user hook must never be deleted by remove_git_hooks")
+
+        # 6. Linux crontab line & macOS LaunchAgent plist generation
+        en_mac = enable_auto_sync(
+            fake_kit,
+            home=self.home,
+            local_dir=self.local_dir,
+            interval_minutes=5,
+            platform_override="darwin",
+            skip_scheduler_exec=True,
+        )
+        self.assertEqual(en_mac["scheduler"], "launchd")
+        plist_p = self.home / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
+        self.assertTrue(plist_p.is_file())
+        plist_obj = plistlib.loads(plist_p.read_bytes())
+        self.assertEqual(plist_obj["StartInterval"], 300)
+        self.assertIn(str(self.local_dir / "rules"), plist_obj["WatchPaths"])
+        st_mac = auto_sync_status(fake_kit, home=self.home, platform_override="darwin", skip_scheduler_exec=True)
+        self.assertTrue(st_mac["scheduler_enabled"])
+        disable_auto_sync(fake_kit, home=self.home, remove_hooks=True, platform_override="darwin", skip_scheduler_exec=True)
+        self.assertFalse(plist_p.exists())
 
 
 if __name__ == "__main__":

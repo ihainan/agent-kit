@@ -7,11 +7,13 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(KIT_ROOT / "lib"))
 
+from agentkit.autosync import auto_sync_status, disable_auto_sync, enable_auto_sync  # noqa: E402
 from agentkit.doctor import run_config_audit, run_doctor, run_privacy_check  # noqa: E402
 from agentkit.handoff import generate_handoff  # noqa: E402
 from agentkit.history import (  # noqa: E402
@@ -59,9 +61,22 @@ def main(argv: list[str] | None = None) -> int:
     p_sync.add_argument("--reset-mcp", action="store_true", help="Reset per-CLI manual MCP toggles back to role defaults")
     p_sync.add_argument("--adopt", action="store_true", help="Adopt pre-existing unmanaged Codex [mcp_servers.*] tables")
     p_sync.add_argument("--force-claude", action="store_true", help="Update ~/.claude.json even if a claude process is running")
+    p_sync.add_argument("--force-rules", action="store_true", help="Overwrite target global rule files even if direct local edits were detected")
+    p_sync.add_argument("--auto", action="store_true", help="Background hook/cron mode: stay silent when 0 files changed and 0 rule drift warnings")
     p_sync.add_argument("--opencode-major", type=int, choices=[1, 2], help="Override detected OpenCode major version")
     p_sync.add_argument("--dry-run", action="store_true")
     p_sync.add_argument("--json", action="store_true")
+
+    p_auto = sub.add_parser("auto-sync", parents=[common], help="Manage per-host Git hooks and background auto-sync scheduler")
+    auto_sub = p_auto.add_subparsers(dest="auto_cmd", required=True)
+    p_as_st = auto_sub.add_parser("status", parents=[common], help="Show Git hook, scheduler, and drift-alert status on this host")
+    p_as_st.add_argument("--json", action="store_true")
+    p_as_en = auto_sub.add_parser("enable", parents=[common], help="Enable Git hooks and per-host auto-sync (Linux crontab / macOS LaunchAgent)")
+    p_as_en.add_argument("--interval", type=int, default=5, help="Periodic check interval in minutes (default: 5)")
+    p_as_en.add_argument("--json", action="store_true")
+    p_as_dis = auto_sub.add_parser("disable", parents=[common], help="Disable per-host background auto-sync scheduler")
+    p_as_dis.add_argument("--remove-hooks", action="store_true", help="Also remove managed auto-sync Git hooks from ~/.agent-kit/.git/hooks")
+    p_as_dis.add_argument("--json", action="store_true")
 
     p_doc = sub.add_parser("doctor", parents=[common], help="Run 6 role-aware environment health checks")
     p_doc.add_argument("--role", help="Host role profile override")
@@ -159,6 +174,11 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.cmd == "sync":
+            if args.auto:
+                auto_log = home / ".config" / "agent-kit" / "auto-sync.log"
+                if auto_log.is_file() and auto_log.stat().st_size > 262144:
+                    tail_bytes = auto_log.read_bytes()[-131072:]
+                    auto_log.write_bytes(tail_bytes)
             rep = sync_all(
                 KIT_ROOT,
                 home=home,
@@ -167,19 +187,61 @@ def main(argv: list[str] | None = None) -> int:
                 reset_mcp=args.reset_mcp,
                 adopt=args.adopt,
                 force_claude=args.force_claude,
+                force_rules=args.force_rules,
                 opencode_major=args.opencode_major,
                 dry_run=args.dry_run,
             )
             if args.json:
                 print(json.dumps(rep, ensure_ascii=False, indent=2))
+            elif args.auto:
+                ts = time.strftime("%Y-%m-%d %H:%M:%S")
+                if rep["updated"]:
+                    print(f"[{ts}] [agentctl sync --auto] updated={len(rep['updated'])}: {', '.join(rep['updated'])}")
+                for d in rep.get("drifted_rules") or []:
+                    print(f"[{ts}] [agentctl sync --auto] DRIFT BLOCKED: {d['path']} (run 'agentctl audit')", file=sys.stderr)
             else:
                 mode_lbl = " (dry-run)" if args.dry_run else ""
                 print(f"[agentctl sync]{mode_lbl} role={rep['role']} target={rep['target']} updated={len(rep['updated'])} file(s)")
                 for u in rep["updated"]:
                     print(f"  + {u}")
+                for h in rep.get("hooks_installed") or []:
+                    print(f"  + git-hook:{h}")
                 for w in rep["warnings"]:
                     print(f"  ! {w}", file=sys.stderr)
             return 0
+
+        if args.cmd == "auto-sync":
+            if args.auto_cmd == "status":
+                st = auto_sync_status(KIT_ROOT, home=home)
+                if args.json:
+                    print(json.dumps(st, ensure_ascii=False, indent=2))
+                else:
+                    hooks_lbl = ", ".join(f"{k}={v}" for k, v in st["git_hooks"].items())
+                    sched_lbl = "enabled" if st["scheduler_enabled"] else "disabled"
+                    print(f"[agentctl auto-sync status] platform={st['platform']} scheduler={st['scheduler']}({sched_lbl})")
+                    print(f"  git_hooks: {hooks_lbl}")
+                    print(f"  scheduler_detail: {st['scheduler_detail']}")
+                    if st["drift_alert"]:
+                        print(f"  ! {st['drift_alert']}", file=sys.stderr)
+                return 0
+            if args.auto_cmd == "enable":
+                res = enable_auto_sync(KIT_ROOT, home=home, local_dir=local_dir, interval_minutes=args.interval)
+                if args.json:
+                    print(json.dumps(res, ensure_ascii=False, indent=2))
+                else:
+                    print(f"[agentctl auto-sync enable] platform={res['platform']} scheduler={res['scheduler']} enabled")
+                    if res.get("cron_line"):
+                        print(f"  cron: {res['cron_line']}")
+                    if res.get("plist"):
+                        print(f"  plist: {res['plist']}")
+                return 0
+            if args.auto_cmd == "disable":
+                res = disable_auto_sync(KIT_ROOT, home=home, remove_hooks=args.remove_hooks)
+                if args.json:
+                    print(json.dumps(res, ensure_ascii=False, indent=2))
+                else:
+                    print(f"[agentctl auto-sync disable] platform={res['platform']} scheduler_disabled={res['scheduler_disabled']} removed_hooks={res['removed_hooks']}")
+                return 0
 
         if args.cmd == "doctor":
             res = run_doctor(KIT_ROOT, home=home, local_dir=local_dir, role=args.role)
