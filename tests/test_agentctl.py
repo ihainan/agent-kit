@@ -314,13 +314,37 @@ class AgentKitTests(unittest.TestCase):
         self.assertEqual(len(ht_cl["turns"]), 2)
         self.assertNotIn(fake_tok, json.dumps(ht_cl))
 
-        # Unrelated directory must NOT silently pick another project's session unless any_cwd=True
+        # Unrelated directory must NOT silently pick another project's session unless any_cwd=True or explicit prefix is given
         unrelated = Path(self.tmp.name) / "other-project"
         unrelated.mkdir()
         with self.assertRaises(RuntimeError):
             generate_handoff(source="claude", home=self.home, cwd=unrelated)
         res_any = generate_handoff(source="claude", home=self.home, cwd=unrelated, any_cwd=True)
         self.assertEqual(res_any["session_id"], "11112222-3333")
+        res_by_id = generate_handoff(source="claude", prefix="11112222", home=self.home, cwd=unrelated)
+        self.assertEqual(res_by_id["session_id"], "11112222-3333")
+
+        # Long autonomous turn interrupted by 403 error retains preceding checkpoint summary + auto-links parent UUID
+        parent_uuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        child_uuid = "ffffffff-1111-4222-8333-444444444444"
+        cl_proj = self.home / ".claude" / "projects" / "-work"
+        cl_proj.mkdir(parents=True, exist_ok=True)
+        (cl_proj / f"{parent_uuid}.jsonl").write_text(
+            json.dumps({"type": "user", "cwd": str(work), "timestamp": "2026-12-16T10:00:00Z", "message": {"role": "user", "content": "Start parent task"}}) + "\n",
+            encoding="utf-8",
+        )
+        (cl_proj / f"{child_uuid}.jsonl").write_text(
+            "\n".join([
+                json.dumps({"type": "user", "cwd": str(work), "timestamp": "2026-12-17T00:10:00Z", "message": {"role": "user", "content": f"Continue {parent_uuid} work"}}),
+                json.dumps({"type": "assistant", "timestamp": "2026-12-17T01:50:00Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "CHECKPOINT-SUMMARY: exited2 sent to Neon, muxfix-gate4 running"}]}}),
+                json.dumps({"type": "assistant", "timestamp": "2026-12-17T02:45:00Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "API Error: 403 quota exhausted"}]}}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        interrupted_ho = generate_handoff(source="claude", prefix=child_uuid, home=self.home, cwd=unrelated, to_stdout=True)
+        self.assertEqual(interrupted_ho["lineage"], [f"claude:{parent_uuid}", f"claude:{child_uuid}"])
+        self.assertIn("CHECKPOINT-SUMMARY: exited2 sent to Neon, muxfix-gate4 running", interrupted_ho["markdown"])
+        self.assertIn("API Error: 403 quota exhausted", interrupted_ho["markdown"])
 
         # Writing to a symlink output path must be refused
         sym_out = Path(self.tmp.name) / "link-handoff.md"

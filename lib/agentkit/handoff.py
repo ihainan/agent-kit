@@ -27,6 +27,61 @@ from .history import (
 
 HANDOFF_MAX_BYTES = 18 * 1024
 HANDLE_TOKEN_RE = re.compile(r"(?:`|\b)((?:claude|agy|codex|opencode|pi|zah):[A-Za-z0-9_.-]+)(?:`|\b)")
+UUID_TOKEN_RE = re.compile(r"\b([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b")
+
+
+def infer_parent_handles_from_prompt(first_user_text: str, *, current_source: str, current_sid: str, home: Path, cwd: Path) -> list[str]:
+    """Detect upstream session handles/UUIDs explicitly referenced in Turn #1 when verified to exist locally."""
+    found: list[str] = []
+    for m in HANDLE_TOKEN_RE.finditer(first_user_text):
+        tok = m.group(1)
+        try:
+            cand = resolve_handle(tok, source=None, home=home, cwd=cwd, any_cwd=True)
+            if cand.session_id != current_sid and cand.handle not in found:
+                found.append(cand.handle)
+        except Exception:
+            continue
+    for m in UUID_TOKEN_RE.finditer(first_user_text):
+        uid = m.group(1)
+        if uid.lower() == current_sid.lower():
+            continue
+        search_order = [current_source, *[s for s in SUPPORTED_SOURCES if s != current_source]]
+        for src in search_order:
+            try:
+                cand = resolve_handle(uid, source=src, home=home, cwd=cwd, any_cwd=True)
+                if cand.session_id.lower() == uid.lower() and cand.handle not in found:
+                    found.append(cand.handle)
+                    break
+            except Exception:
+                continue
+    return found
+
+
+def format_turn_assistant_excerpt(texts: list[str], *, is_latest: bool) -> str:
+    """Keep trailing substantive assistant checkpoints even when the final block is a 1-line API/quota error."""
+    cleaned = [re.sub(r"\s+", " ", x).strip() for x in texts if x and x.strip()]
+    if not cleaned:
+        return ""
+    if not is_latest or len(cleaned) == 1:
+        short, _ = utf8_truncate(cleaned[-1], 650, suffix=" ...")
+        return short
+    budget = 1600
+    picked: list[str] = []
+    used = 0
+    for seg in reversed(cleaned):
+        if picked and picked[-1] == seg:
+            continue
+        seg_cap = 950 if not picked else max(220, budget - used)
+        piece, _ = utf8_truncate(seg, seg_cap, suffix=" ...")
+        cost = len(piece.encode("utf-8"))
+        if picked and used + cost > budget:
+            break
+        picked.append(piece)
+        used += cost
+        if len(picked) >= 5 or used >= budget - 160:
+            break
+    picked.reverse()
+    return " ↳ ".join(picked)
 
 
 def compute_git_snapshot(cwd: Path) -> dict[str, str]:
@@ -244,11 +299,20 @@ def generate_handoff(
     if source not in SUPPORTED_SOURCES:
         raise ValueError(f"Unsupported --from '{source}'. Supported: {', '.join(SUPPORTED_SOURCES)}")
 
-    cand = resolve_handle(prefix, source=source, home=home, cwd=cwd, any_cwd=any_cwd)
+    effective_any_cwd = bool(any_cwd or (prefix and prefix.strip()))
+    cand = resolve_handle(prefix, source=source, home=home, cwd=cwd, any_cwd=effective_any_cwd)
     pt = parse_transcript(cand, hydrate_agy_full=True, hydrate_agy_generic=False)
     git_info = compute_git_snapshot(cwd)
 
     prior_task_id, prior_chain = extract_lineage_from_brief(prev_brief, cwd)
+    if not prior_chain and pt.turns:
+        prior_chain = infer_parent_handles_from_prompt(
+            pt.turns[0].user_text,
+            current_source=cand.source,
+            current_sid=pt.session_id,
+            home=home,
+            cwd=cwd,
+        )
     short_id = re.sub(r"[^A-Za-z0-9_-]", "", pt.session_id)[:12] or "session"
     task_id = prior_task_id or f"{time.strftime('%Y%m%d-%H%M%S')}-{cand.source}-{short_id}"
     chain = list(prior_chain)
@@ -303,11 +367,11 @@ def generate_handoff(
     # 4. Recent human-anchored turns (#k..#N)
     recent_slice = pt.turns[-4:]
     recent_blocks: list[str] = []
-    for t in recent_slice:
+    for idx_in_slice, t in enumerate(recent_slice):
+        is_latest_turn = idx_in_slice == len(recent_slice) - 1
         u_short, _ = utf8_truncate(t.user_text.replace("\n", " "), 420, suffix=" ...")
         if t.assistant_texts:
-            a_last = t.assistant_texts[-1].replace("\n", " ")
-            a_short, _ = utf8_truncate(a_last, 650, suffix=" ...")
+            a_short = format_turn_assistant_excerpt(t.assistant_texts, is_latest=is_latest_turn)
         elif t.tools:
             a_short = f"（已发出 {len(t.tools)} 次工具调用，末尾状态 `{t.tools[-1].status}`，尚无最终文字回复）"
         else:
