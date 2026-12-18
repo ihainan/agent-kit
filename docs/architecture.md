@@ -13,6 +13,19 @@
 | Pi (`pi-coding-agent`) | `~/.pi/agent/AGENTS.md` | `~/.agents/skills/` (native) | `~/.pi/agent/mcp.json` (via `pi-mcp-adapter`) | `~/.pi/agent/sessions/**/*.jsonl` |
 | `zah` | `~/.config/zah/AGENTS.md` | `~/.agents/skills/` (native default) | `~/.config/zah/mcp.json` (`mcpServers`, enabled entries) | `.harness/**/sessionlog*` |
 
+## Ancestor Walk Boundaries and Canonical Repository Rules
+
+The six supported CLIs walk ancestor directories with different stopping rules and fallback priorities:
+
+- **Claude Code** walks from the working directory all the way to `/` (crossing `.git` boundaries) and loads `CLAUDE.md` files; it falls back to `AGENTS.md` only when zero `CLAUDE.md` files exist along the entire ancestor chain.
+- **OpenCode** walks past `.git` up to `$HOME`, preferring `AGENTS.md` over `CLAUDE.md` in each directory.
+- **Antigravity (AGY)**, **Codex CLI**, and **`zah`** stop at the enclosing `.git` root; AGY loads both `AGENTS.md` and `GEMINI.md` if both exist as distinct files.
+
+To guarantee identical rule loading across all six CLIs at any directory depth:
+
+1. Machine-wide cross-project rules live in `~/.config/agent-kit/local/rules/GLOBAL.local.md` rather than stray `CLAUDE.md` or `AGENTS.md` files in non-Git parent workspace folders.
+2. Every repository directory (and sub-package rule directory) keeps `AGENTS.md` as the sole regular file (`< 18 KB` target, `24 KB` hard cap) plus a same-directory relative symlink `CLAUDE.md -> AGENTS.md`, with redundant non-symlink `GEMINI.md` files archived and removed via `agentctl align-repo --clean-gemini`.
+
 ## Safe Configuration Merging
 
 1. **Exclusive Locking and Atomic Replacement**: `agentctl sync` acquires an `fcntl.flock` lock at `~/.config/agent-kit/sync.lock`, backs up existing target files under `~/.config/agent-kit/backups/`, validates serialized JSON or TOML (`tomllib.loads`), writes a same-directory temporary file preserving permissions, and commits via `os.replace()`.
@@ -24,17 +37,17 @@
 
 Raw session logs contain model-specific encrypted reasoning blocks, heterogeneous schemas (200+ MB JSONL, SQLite tables, multi-generation CRC segment chains), and unmasked secrets. `agent-kit` uses a two-tier progressive architecture sharing one normalized 6-agent parser (`lib/agentkit/history.py`):
 
-- **Planned switch (`.brief/STATE.md`)**: Maintain `.brief/STATE.md` (~50 lines, globally gitignored) with `任务 ID` and ordered `来源链` (`<source>:<full_session_id>`).
-- **Unplanned switch (`agentctl handoff`)**: Extracts a `0600` Markdown brief containing the latest user directives (highest priority), initial task anchor (`#1`), compaction summary, status-tagged recent tool trail (`ok` / `error` / `pending`), Git diff SHA-256 digest, and multi-hop lineage chain (`--prev-brief` or `.brief/STATE.md`) without exposing raw filesystem log paths. Optional `--summarize` condenses via `~/.config/agent-secrets/handoff-llm.env` with offline fallback.
-- **On-demand history drill-down (`agentctl history`)**: `list`, `outline`, `search`, and `turn` query any of the 6 agents using stable human-anchored turn numbers (`#1..#N`), AGY `transcript_full.jsonl` line-locked hydration, `zah` backward-linked `seg` (`prevGen` + `prevLen` + CRC32) chain validation, read-only SQLite transactions, recursive tool-argument secret redaction, and strict UTF-8 byte budgets (`--max-bytes`, default 16 KiB, max 64 KiB).
+- **Planned switch (`.brief/STATE.md`)**: Maintain `.brief/STATE.md` (~50 lines, globally gitignored) with task ID and ordered `<source>:<full_session_id>` lineage chain.
+- **Unplanned switch (`agentctl handoff`)**: Extracts a `0600` Markdown brief containing the latest user directives (`#N`, highest priority), initial task anchor (`#1`), compaction summary, status-tagged recent tool trail (`ok` / `error` / `pending`), Git diff SHA-256 digest, and multi-hop lineage chain (`--prev-brief` or `.brief/STATE.md`) without exposing raw filesystem log paths. Optional `--summarize` condenses via `~/.config/agent-secrets/handoff-llm.env` with offline fallback.
+- **On-demand history drill-down (`agentctl history`)**: `list`, `outline`, `search`, and `turn` query any of the six agents using stable human-anchored turn numbers (`#1..#N`), AGY `transcript_full.jsonl` line-locked hydration, `zah` backward-linked `seg` (`prevGen` + `prevLen` + CRC32) chain validation, read-only SQLite transactions, recursive tool-argument secret redaction, and strict UTF-8 byte budgets (`--max-bytes`, default 16 KiB, max 64 KiB).
 
-## Environment Doctor Checks
+## Environment Doctor and Deep Configuration Audit
 
-`agentctl doctor` performs six role-aware checks:
+`agentctl doctor` runs six role-aware health checks, complemented by `agentctl audit` for full-workspace drift inspection:
 
 1. **Rule and skill size budgets**: Verifies every compiled rule file (after expanding `@[label](path)` includes) stays below `23,500` bytes (`MEMORY.md` warns above `18,000` bytes) and total serialized skill frontmatter stays within `45,000` characters.
-2. **Repository rule standard & deep config audit (`agentctl audit`)**: Enforces `AGENTS.md` as the sole canonical project rule file paired with a same-directory relative symlink `CLAUDE.md -> AGENTS.md` (and cleans redundant `GEMINI.md` files), ensuring identical rule loading across all 6 CLIs regardless of parent directory `CLAUDE.md` files or `.git` boundary differences.
+2. **Repository rule standard and single-source skill audit (`agentctl audit`)**: Audits non-Git workspace folders, primary Git repositories, and sub-package rule directories (automatically skipping nested third-party `.git` clones, secondary worktrees by default, and container persona template directories containing `SOUL.md` + `IDENTITY.md`). Also inspects `~/.agents/skills/` and per-CLI skill directories (`~/.claude/skills/`, `~/.gemini/config/skills/`, `~/.codex/skills/`) to catch reverse symlinks, duplicate real directories, and diverged skill targets, printing exact remediation commands.
 3. **Non-interactive shell `PATH`**: Tests clean non-login `sh -c` and compiled MCP `env.PATH` resolution for role-required binaries (`node >= 22`, etc.).
 4. **Proxy bypass rules**: Confirms `NO_PROXY` / `no_proxy` includes loopback and configured private subnets when an HTTP proxy is active.
-5. **Temporary disk and build caches**: Checks `/tmp` free space (`>= 1 GiB`) and verifies `GOTMPDIR`/`GOCACHE` point to configured data-disk cache directories on primary build hosts.
-6. **Credential file permissions**: Uses `O_NOFOLLOW` metadata checks to verify `~/.config/agent-secrets/` is mode `0700` and secret/handoff files are mode `0600` owned by the current user.
+5. **Temporary disk and build caches**: Checks `/tmp` free space (`>= 1 GiB`) and verifies `GOTMPDIR` / `GOCACHE` point to configured data-disk cache directories on primary build hosts.
+6. **Credential file permissions**: Uses `O_NOFOLLOW` metadata checks to verify `~/.config/agent-secrets/` is mode `0700` and secret or handoff files are mode `0600` owned by the current user.
