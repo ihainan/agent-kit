@@ -19,7 +19,7 @@ KIT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(KIT_ROOT / "lib"))
 
 from agentkit.common import mask_secrets, strip_jsonc_comments  # noqa: E402
-from agentkit.doctor import run_doctor, run_privacy_check  # noqa: E402
+from agentkit.doctor import run_config_audit, run_doctor, run_privacy_check  # noqa: E402
 from agentkit.handoff import generate_handoff  # noqa: E402
 from agentkit.history import history_list, history_outline, history_search, history_turn, resolve_handle  # noqa: E402
 from agentkit.sync_mcp import align_repo_rules, mcp_status, mcp_toggle, memory_link_entry, purge_auth, sync_all  # noqa: E402
@@ -574,6 +574,65 @@ class AgentKitTests(unittest.TestCase):
             check=True,
         )
         self.assertLessEqual(len(huge_q_proc.stdout), 65536)
+
+    def test_bidirectional_align_repo_and_config_audit(self) -> None:
+        sync_all(KIT_ROOT, home=self.home, local_dir=self.local_dir, role="sandbox")
+        ws = Path(self.tmp.name) / "ws"
+        ws.mkdir()
+        (ws / "CLAUDE.md").write_text("# Parent WS\n" + ("- Machine rule line\n" * 80), encoding="utf-8")
+        os.symlink("CLAUDE.md", ws / "AGENTS.md")
+        (ws / "GEMINI.md").write_text("# Parent WS\n" + ("- Machine rule line\n" * 80), encoding="utf-8")
+
+        # Child repo 1: brand-new repo with ONLY AGENTS.md under parent CLAUDE.md (Claude blind spot!)
+        r_new = ws / "new-service"
+        (r_new / ".git").mkdir(parents=True)
+        (r_new / "AGENTS.md").write_text("# New Service\n- Keep API clean\n", encoding="utf-8")
+
+        # Child repo 2: old repo with CLAUDE.md + subset AGENTS.md + subdirectory missing AGENTS.md
+        r_old = ws / "old-service"
+        (r_old / ".git").mkdir(parents=True)
+        (r_old / "CLAUDE.md").write_text("# Old Service\n- Rule A\n- Rule B\n", encoding="utf-8")
+        (r_old / "AGENTS.md").write_text("# Old Service\n- Rule A\n", encoding="utf-8")
+        sub_pkg = r_old / "backend"
+        sub_pkg.mkdir()
+        (sub_pkg / "CLAUDE.md").write_text("# Backend\n- Subdir rule\n", encoding="utf-8")
+
+        # Configure workspace_dirs in local/host.json and run audit
+        (self.local_dir / "host.json").write_text(json.dumps({"workspace_dirs": [str(ws)]}), encoding="utf-8")
+        aud = run_config_audit(KIT_ROOT, home=self.home, local_dir=self.local_dir, role="sandbox")
+        codes = {f["code"] for f in aud["findings"]}
+        self.assertIn("parent_workspace_git_boundary_split", codes)
+        self.assertIn("redundant_gemini_md", codes)
+        self.assertIn("missing_claude_md", codes)
+        self.assertIn("subset_dual_rules", codes)
+        self.assertIn("missing_agents_md", codes)
+
+        # Remediate with align_repo_rules and verify audit clears those project rule issues
+        res_ws = align_repo_rules(ws, clean_gemini=True)
+        self.assertIn("removed redundant GEMINI.md", res_ws)
+        self.assertFalse((ws / "GEMINI.md").exists())
+
+        res_new = align_repo_rules(r_new)
+        self.assertIn("created_reverse_symlink", res_new)
+        self.assertTrue((r_new / "CLAUDE.md").is_symlink())
+        self.assertEqual(os.readlink(r_new / "CLAUDE.md"), "AGENTS.md")
+        # Idempotency: running align_repo_rules again on CLAUDE.md -> AGENTS.md must NOT create a mutual symlink loop!
+        res_new_again = align_repo_rules(r_new)
+        self.assertIn("already_aligned", res_new_again)
+        self.assertTrue((r_new / "AGENTS.md").is_file() and not (r_new / "AGENTS.md").is_symlink())
+
+        res_old = align_repo_rules(r_old)
+        self.assertIn("replaced_with_symlink", res_old)
+        self.assertEqual(os.readlink(r_old / "AGENTS.md"), "CLAUDE.md")
+
+        res_sub = align_repo_rules(sub_pkg)
+        self.assertIn("created_symlink", res_sub)
+        self.assertEqual(os.readlink(sub_pkg / "AGENTS.md"), "CLAUDE.md")
+
+        aud_after = run_config_audit(KIT_ROOT, home=self.home, local_dir=self.local_dir, role="sandbox")
+        codes_after = {f["code"] for f in aud_after["findings"]}
+        for cleared in ("redundant_gemini_md", "missing_claude_md", "subset_dual_rules", "missing_agents_md"):
+            self.assertNotIn(cleared, codes_after)
 
 
 if __name__ == "__main__":

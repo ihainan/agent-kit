@@ -12,7 +12,7 @@ from pathlib import Path
 KIT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(KIT_ROOT / "lib"))
 
-from agentkit.doctor import run_doctor, run_privacy_check  # noqa: E402
+from agentkit.doctor import run_config_audit, run_doctor, run_privacy_check  # noqa: E402
 from agentkit.handoff import generate_handoff  # noqa: E402
 from agentkit.history import (  # noqa: E402
     DEFAULT_MAX_BYTES,
@@ -66,6 +66,12 @@ def main(argv: list[str] | None = None) -> int:
     p_doc = sub.add_parser("doctor", parents=[common], help="Run 6 role-aware environment health checks")
     p_doc.add_argument("--role", help="Host role profile override")
     p_doc.add_argument("--json", action="store_true")
+
+    p_aud = sub.add_parser("audit", parents=[common], help="Read-only deep audit of global & project/subdirectory configs with exact fix commands")
+    p_aud.add_argument("--role", help="Host role profile override")
+    p_aud.add_argument("--cwd", help="Optional extra project/workspace directory to include in scan")
+    p_aud.add_argument("--include-worktrees", action="store_true", help="Also scan secondary Git worktrees (skipped by default to avoid duplicate noise)")
+    p_aud.add_argument("--json", action="store_true")
 
     p_ho = sub.add_parser("handoff", parents=[common], help="Extract a secret-masked HANDOFF.md brief from a local agent session")
     p_ho.add_argument("--from", dest="source", help="Source agent (claude, agy, codex, opencode, pi, zah) or '<source>:<id>' handle")
@@ -133,8 +139,9 @@ def main(argv: list[str] | None = None) -> int:
     p_mlink.add_argument("--file", required=True, help="Target index markdown file")
     p_mlink.add_argument("--entry", required=True, help="Markdown bullet line")
 
-    p_align = sub.add_parser("align-repo", parents=[common], help="Create relative symlink AGENTS.md -> CLAUDE.md after checking rule parity")
+    p_align = sub.add_parser("align-repo", parents=[common], help="Create bidirectional relative symlink (AGENTS.md <-> CLAUDE.md) and optionally remove redundant GEMINI.md")
     p_align.add_argument("repo_dir")
+    p_align.add_argument("--clean-gemini", action="store_true", help="Back up and remove redundant non-symlink GEMINI.md when covered by canonical rules")
     p_align.add_argument("--force", action="store_true")
     p_align.add_argument("--dry-run", action="store_true")
 
@@ -184,6 +191,34 @@ def main(argv: list[str] | None = None) -> int:
                 for c in res["checks"]:
                     print(f"  [{icons.get(c['status'], c['status'])}] {c['name']}: {c['detail']}")
             return 0 if res["ok"] else 1
+
+        if args.cmd == "audit":
+            extra_cwd = Path(args.cwd).expanduser().resolve() if args.cwd else None
+            res = run_config_audit(
+                KIT_ROOT,
+                home=home,
+                local_dir=local_dir,
+                role=args.role,
+                extra_cwd=extra_cwd,
+                include_worktrees=args.include_worktrees,
+            )
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                c = res["counts"]
+                wt_note = f", skipped_worktrees={c['skipped_worktrees']}" if c.get("skipped_worktrees") else ""
+                print(
+                    f"[agentctl audit] role={res['role']} findings={len(res['findings'])} "
+                    f"(error={c['error']}, warn={c['warn']}; global={c['global']}, project={c['project']}{wt_note})"
+                )
+                if not res["findings"]:
+                    print("  All global and project agent configurations are clean.")
+                for idx, f in enumerate(res["findings"], start=1):
+                    sev = "ERROR" if f["severity"] == "error" else "WARN "
+                    print(f"\n  {idx:02d}. [{sev}] ({f['category']}/{f['code']}) {f['scope']}")
+                    print(f"      问题: {f['issue']}")
+                    print(f"      改法: {f['fix']}")
+            return 1 if res["counts"]["error"] > 0 else 0
 
         if args.cmd == "handoff":
             src_arg = args.source
@@ -361,7 +396,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.cmd == "align-repo":
-            msg = align_repo_rules(Path(args.repo_dir).expanduser().resolve(), force=args.force, dry_run=args.dry_run)
+            msg = align_repo_rules(
+                Path(args.repo_dir).expanduser().resolve(),
+                force=args.force,
+                clean_gemini=args.clean_gemini,
+                dry_run=args.dry_run,
+            )
             print(f"[agentctl align-repo] {msg}")
             return 0
 

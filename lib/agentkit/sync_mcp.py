@@ -718,39 +718,169 @@ def mcp_toggle(
     return changed
 
 
-def align_repo_rules(repo_dir: Path, *, force: bool = False, dry_run: bool = False) -> str:
-    claude_md = repo_dir / "CLAUDE.md"
-    agents_md = repo_dir / "AGENTS.md"
-    if agents_md.is_symlink():
-        target = os.readlink(agents_md)
-        if target == "CLAUDE.md" and claude_md.is_file():
-            return f"already_aligned ({agents_md} -> CLAUDE.md)"
-    if not claude_md.is_file():
-        if agents_md.is_file():
-            return f"single_agents_md ({agents_md})"
-        raise FileNotFoundError(f"Neither CLAUDE.md nor AGENTS.md exists in {repo_dir}")
+def _expand_agy_refs_simple(text: str, base_dir: Path) -> str:
+    def repl(m: re.Match[str]) -> str:
+        raw_p = m.group(2).strip()
+        p = Path(raw_p) if os.path.isabs(raw_p) else (base_dir / raw_p)
+        if p.is_file():
+            return p.read_text(encoding="utf-8", errors="replace")
+        return m.group(0)
 
-    if agents_md.exists() and not agents_md.is_symlink():
-        c_lines = {l.strip() for l in claude_md.read_text(encoding="utf-8").splitlines() if l.strip() and not l.startswith("#")}
-        a_unique = [
-            l for l in agents_md.read_text(encoding="utf-8").splitlines()
-            if l.strip() and not l.startswith("#") and l.strip() not in c_lines
-        ]
-        if a_unique and not force:
+    return re.sub(r"@\[([^\]]+)\]\(([^)]+)\)", repl, text)
+
+
+def _non_heading_lines(path: Path, *, expand_agy: bool = False) -> list[str]:
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    if expand_agy:
+        raw = _expand_agy_refs_simple(raw, path.parent)
+    return [
+        ln.strip()
+        for ln in raw.splitlines()
+        if ln.strip() and not ln.lstrip().startswith("#")
+    ]
+
+
+def _maybe_clean_redundant_gemini(
+    repo_dir: Path,
+    canon: Path,
+    *,
+    clean_gemini: bool,
+    force: bool,
+    dry_run: bool,
+) -> str:
+    gemini_md = repo_dir / "GEMINI.md"
+    if not gemini_md.exists() and not gemini_md.is_symlink():
+        return ""
+    backup_dir = Path.home() / ".config" / "agent-kit" / "backups"
+    from .common import backup_file
+
+    if gemini_md.is_symlink() and not gemini_md.exists():
+        if clean_gemini:
+            if not dry_run:
+                gemini_md.unlink()
+            return "; removed broken GEMINI.md symlink"
+        return "; note: broken GEMINI.md symlink present (pass --clean-gemini)"
+
+    if gemini_md.is_file() and os.path.realpath(gemini_md) != os.path.realpath(canon):
+        canon_set = set(_non_heading_lines(canon, expand_agy=True))
+        g_unique = [ln for ln in _non_heading_lines(gemini_md, expand_agy=True) if ln not in canon_set]
+        if not clean_gemini:
+            if not g_unique:
+                return "; note: redundant GEMINI.md duplicates rules in AGY (pass --clean-gemini to remove)"
+            return f"; note: GEMINI.md has {len(g_unique)} unique line(s) not in {canon.name}"
+        if g_unique and not force:
             raise RuntimeError(
-                f"{agents_md} contains {len(a_unique)} non-heading line(s) not verbatim in CLAUDE.md (first: {a_unique[0][:80]!r}). Merge unique rules first or pass --force."
+                f"{gemini_md} contains {len(g_unique)} non-heading line(s) not in {canon.name} (first: {g_unique[0][:80]!r}). Merge first or pass --force."
             )
         if not dry_run:
-            backup_dir = Path.home() / ".config" / "agent-kit" / "backups"
-            from .common import backup_file
+            backup_file(gemini_md, backup_dir)
+            gemini_md.unlink()
+        return f"; removed redundant {gemini_md.name} (backed up)"
+    return ""
+
+
+def align_repo_rules(
+    repo_dir: Path,
+    *,
+    force: bool = False,
+    clean_gemini: bool = False,
+    dry_run: bool = False,
+) -> str:
+    claude_md = repo_dir / "CLAUDE.md"
+    agents_md = repo_dir / "AGENTS.md"
+    backup_dir = Path.home() / ".config" / "agent-kit" / "backups"
+    from .common import backup_file
+
+    # 1. Check already-aligned relative symlinks in either direction
+    if agents_md.is_symlink() and os.readlink(agents_md) == "CLAUDE.md" and claude_md.is_file() and not claude_md.is_symlink():
+        extra = _maybe_clean_redundant_gemini(repo_dir, claude_md, clean_gemini=clean_gemini, force=force, dry_run=dry_run)
+        return f"already_aligned ({agents_md} -> CLAUDE.md){extra}"
+    if claude_md.is_symlink() and os.readlink(claude_md) == "AGENTS.md" and agents_md.is_file() and not agents_md.is_symlink():
+        extra = _maybe_clean_redundant_gemini(repo_dir, agents_md, clean_gemini=clean_gemini, force=force, dry_run=dry_run)
+        return f"already_aligned ({claude_md} -> AGENTS.md){extra}"
+
+    # 2. Repair broken symlink if the peer is a valid regular file
+    if agents_md.is_symlink() and not agents_md.exists() and claude_md.is_file():
+        if not dry_run:
+            agents_md.unlink()
+            os.symlink("CLAUDE.md", agents_md)
+        extra = _maybe_clean_redundant_gemini(repo_dir, claude_md, clean_gemini=clean_gemini, force=force, dry_run=dry_run)
+        return f"repaired_symlink ({agents_md} -> CLAUDE.md){extra}"
+    if claude_md.is_symlink() and not claude_md.exists() and agents_md.is_file():
+        if not dry_run:
+            claude_md.unlink()
+            os.symlink("AGENTS.md", claude_md)
+        extra = _maybe_clean_redundant_gemini(repo_dir, agents_md, clean_gemini=clean_gemini, force=force, dry_run=dry_run)
+        return f"repaired_reverse_symlink ({claude_md} -> AGENTS.md){extra}"
+
+    # 3. Single file present -> create peer relative symlink so all 6 CLIs (including Claude under parent CLAUDE.md) load it
+    if not claude_md.exists() and not claude_md.is_symlink():
+        if agents_md.is_file():
+            if not dry_run:
+                os.symlink("AGENTS.md", claude_md)
+            extra = _maybe_clean_redundant_gemini(repo_dir, agents_md, clean_gemini=clean_gemini, force=force, dry_run=dry_run)
+            return f"created_reverse_symlink ({claude_md} -> AGENTS.md){extra}"
+        raise FileNotFoundError(f"Neither CLAUDE.md nor AGENTS.md exists in {repo_dir}")
+
+    if not agents_md.exists() and not agents_md.is_symlink():
+        if not dry_run:
+            os.symlink("CLAUDE.md", agents_md)
+        extra = _maybe_clean_redundant_gemini(repo_dir, claude_md, clean_gemini=clean_gemini, force=force, dry_run=dry_run)
+        return f"created_symlink ({agents_md} -> CLAUDE.md){extra}"
+
+    # 4. Both exist (either two regular files or non-standard symlink target)
+    if agents_md.exists() and not agents_md.is_symlink() and claude_md.exists() and not claude_md.is_symlink():
+        c_list = _non_heading_lines(claude_md)
+        a_list = _non_heading_lines(agents_md)
+        c_set, a_set = set(c_list), set(a_list)
+        a_unique = [ln for ln in a_list if ln not in c_set]
+        c_unique = [ln for ln in c_list if ln not in a_set]
+
+        if not a_unique:
+            if not dry_run:
+                backup_file(agents_md, backup_dir)
+                agents_md.unlink()
+                os.symlink("CLAUDE.md", agents_md)
+            extra = _maybe_clean_redundant_gemini(repo_dir, claude_md, clean_gemini=clean_gemini, force=force, dry_run=dry_run)
+            return f"replaced_with_symlink ({agents_md} -> CLAUDE.md){extra}"
+
+        if not c_unique:
+            if not dry_run:
+                backup_file(claude_md, backup_dir)
+                claude_md.unlink()
+                os.symlink("AGENTS.md", claude_md)
+            extra = _maybe_clean_redundant_gemini(repo_dir, agents_md, clean_gemini=clean_gemini, force=force, dry_run=dry_run)
+            return f"replaced_with_reverse_symlink ({claude_md} -> AGENTS.md){extra}"
+
+        if not force:
+            raise RuntimeError(
+                f"Two-way rule divergence in {repo_dir}: CLAUDE.md has {len(c_unique)} unique line(s), "
+                f"AGENTS.md has {len(a_unique)} unique line(s) (first in AGENTS.md: {a_unique[0][:80]!r}). "
+                f"Run 'diff -u {claude_md} {agents_md}', merge unique rules, then re-run align-repo (or pass --force)."
+            )
+        if not dry_run:
             backup_file(agents_md, backup_dir)
             agents_md.unlink()
             os.symlink("CLAUDE.md", agents_md)
-        return f"replaced_with_symlink ({agents_md} -> CLAUDE.md)"
+        extra = _maybe_clean_redundant_gemini(repo_dir, claude_md, clean_gemini=clean_gemini, force=force, dry_run=dry_run)
+        return f"replaced_with_symlink ({agents_md} -> CLAUDE.md, forced){extra}"
 
-    if not dry_run:
-        os.symlink("CLAUDE.md", agents_md)
-    return f"created_symlink ({agents_md} -> CLAUDE.md)"
+    # Non-standard symlink target (e.g. absolute path symlink): normalize to relative同目录 symlink if same target
+    if os.path.exists(claude_md) and os.path.exists(agents_md) and os.path.realpath(claude_md) == os.path.realpath(agents_md):
+        if agents_md.is_symlink():
+            if not dry_run:
+                agents_md.unlink()
+                os.symlink("CLAUDE.md", agents_md)
+            extra = _maybe_clean_redundant_gemini(repo_dir, claude_md, clean_gemini=clean_gemini, force=force, dry_run=dry_run)
+            return f"normalized_relative_symlink ({agents_md} -> CLAUDE.md){extra}"
+        if claude_md.is_symlink():
+            if not dry_run:
+                claude_md.unlink()
+                os.symlink("AGENTS.md", claude_md)
+            extra = _maybe_clean_redundant_gemini(repo_dir, agents_md, clean_gemini=clean_gemini, force=force, dry_run=dry_run)
+            return f"normalized_relative_symlink ({claude_md} -> AGENTS.md){extra}"
+
+    raise RuntimeError(f"Unexpected symlink layout in {repo_dir}; inspect 'ls -la {repo_dir}' manually.")
 
 
 def memory_link_entry(index_file: Path, entry: str, *, max_bytes: int = 23500) -> str:

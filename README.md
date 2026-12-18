@@ -37,8 +37,11 @@ agentctl mcp list
 agentctl mcp enable notion --agent agy
 agentctl mcp disable notion --agent all
 
-# Align an existing repository's AGENTS.md -> CLAUDE.md symlink
-agentctl align-repo /path/to/repo
+# Audit all global & project/subdirectory agent configs and show exact remediation commands
+agentctl audit
+
+# Align repository rules bidirectionally (AGENTS.md <-> CLAUDE.md) and clean redundant GEMINI.md
+agentctl align-repo /path/to/repo --clean-gemini
 
 # Append a pointer to a shared memory index under file lock
 agentctl memory link --file ~/.agents/memory/ai-workspace/MEMORY.md --entry "- [Topic](topic.md) — summary"
