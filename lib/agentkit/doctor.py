@@ -655,7 +655,7 @@ def run_config_audit(
                 "project",
                 "parent_workspace_git_boundary_split",
                 str(ws),
-                f"母目录 {ws} 无 .git 但有 {ws_rule_bytes} B 规则文件，下含 {len(child_git_repos)} 个独立 Git 子仓库：在子仓库启动时 Claude/OpenCode/Pi 会叠加读取母目录规则，而 Codex/AGY/zah 停在子仓库 .git 根读不到母目录规则",
+                f"母目录 {ws} 无 .git 但有 {ws_rule_bytes} B 规则文件，下含 {len(child_git_repos)} 个独立 Git 子仓库：在子仓库启动时 Claude/OpenCode/Pi 会叠加读取母目录规则，而 Codex / AGY / ZGCAI Agent Harness 停在子仓库 .git 根读不到母目录规则",
                 f"将跨项目通用机器规范（如构建机/跳板说明）精炼迁入 {local_dir / 'rules/GLOBAL.local.md'} 并执行 'agentctl sync'，具体服务规范下沉至各子仓库",
             )
 
@@ -806,7 +806,7 @@ def run_config_audit(
                             "project",
                             "single_rule_over_24kb",
                             str(canon_file),
-                            f"单个规则文件体积 {f_bytes} B >= 23,500 B（触发 AGY / zah 的 24 KB 单文件截断，且易导致长会话频繁压缩）",
+                            f"单个规则文件体积 {f_bytes} B >= 23,500 B（触发 AGY 与 ZGCAI Agent Harness 的 24 KB 单文件截断，且易导致长会话频繁压缩）",
                             f"将详细接口表、历史变更日志或低频排障手册从 {canon_file.name} 拆到 docs/ 或 .agents/skills/ 按需读取，正文压回 18 KB 以内",
                         )
                     elif f_bytes > 18000:

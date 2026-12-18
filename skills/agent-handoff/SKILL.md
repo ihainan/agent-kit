@@ -1,11 +1,11 @@
 ---
 name: agent-handoff
-description: Extract a secret-masked task handoff brief (HANDOFF.md) and drill down into historical conversations across Claude Code, Antigravity (AGY), Codex CLI, OpenCode, Pi, and zah (`agentctl handoff` & `agentctl history`). Use when switching coding agents mid-task, resuming an interrupted session, or searching past decisions and tool errors across any local coding agent.
+description: Extract a secret-masked task handoff brief (HANDOFF.md) and drill down into historical conversations across Claude Code, Antigravity (AGY), Codex CLI, OpenCode, Pi, and ZGCAI Agent Harness (`agentctl handoff` & `agentctl history`). Use when switching coding agents mid-task, resuming an interrupted session, or searching past decisions and tool errors across any local coding agent.
 ---
 
 # Cross-Agent Task Handoff & Unified Session History Skill
 
-Provides a two-tier progressive workflow across **Claude Code, AGY, Codex CLI, OpenCode, Pi, and `zah`** without ever reading raw unmasked `.jsonl` or SQLite session files directly:
+Provides a two-tier progressive workflow across **Claude Code, AGY, Codex CLI, OpenCode, Pi, and ZGCAI Agent Harness** without ever reading raw unmasked `.jsonl` or SQLite session files directly:
 
 1. **Tier 1 (Push — `agentctl handoff` / `.brief/STATE.md`)**: Compact 1-page `0600` brief carrying the latest user directives, initial task anchor, stage summary, status-tagged tool trail, Git working-tree digest, and canonical session handle `<source>:<session_id>` (plus multi-hop lineage chain `claude:<A> -> agy:<B>`).
 2. **Tier 2 (Pull — `agentctl history`)**: Streaming, secret-masked, byte-budgeted (`--max-bytes`, default 16 KiB, max 64 KiB) drill-down across all 6 agent formats (`list`, `outline`, `search`, `turn`).
@@ -22,7 +22,7 @@ agentctl handoff --from pi --cwd .
 agentctl handoff --from zah --cwd .
 
 # Inherit task ID & lineage chain from a prior handoff brief (A -> B -> C)
-agentctl handoff --from agy --cwd . --prev-brief ~/tmp/agent-handoffs/handoff-claude-2698a129.md
+agentctl handoff --from agy --cwd . --prev-brief ~/tmp/agent-handoffs/handoff-claude-a1b2c3d4.md
 ```
 
 When writing a planned checkpoint `.brief/STATE.md` manually before switching tools, always include `任务 ID` and `来源链: <source>:<full_session_id>` in the header (discoverable via `agentctl history list --cwd . --limit 3`).
@@ -36,13 +36,13 @@ Never `cat` or `grep` raw `~/.claude/projects/*.jsonl`, `transcript_full.jsonl`,
 agentctl history list --cwd . --limit 10
 
 # 2. View turn-by-turn table of contents (#1..#N) without blowing up context
-agentctl history outline claude:2698a129 --last 20
+agentctl history outline claude:a1b2c3d4 --last 20
 
 # 3. Case-insensitive search across conversation text (add --include-tools for tool args/errors)
-agentctl history search claude:2698a129 "migration" --include-tools
+agentctl history search claude:a1b2c3d4 "migration" --include-tools
 
 # 4. Read exact turn range (#1 for original prompt, #12-14 for mid-session decision)
-agentctl history turn claude:2698a129 12-14 --include-tools
+agentctl history turn claude:a1b2c3d4 12-14 --include-tools
 ```
 
 ## 3. Mandatory Safety Rules

@@ -11,7 +11,7 @@
 | Codex CLI (`0.177+`) | `~/.codex/AGENTS.md` | `~/.agents/skills/` (native) | `~/.codex/config.toml` (`# BEGIN AGENTCTL MCP` managed block) | `~/.codex/sessions/**/*.jsonl` |
 | OpenCode (`1.x` / `2.x`) | `~/.config/opencode/AGENTS.md` | `~/.agents/skills/` (native in `1.19.6+`) | `~/.config/opencode/opencode.json` (`1.x`: `mcp.<name>.enabled`; `2.x`: `mcp.servers.<name>.disabled`) | `~/.local/share/opencode/opencode.db` |
 | Pi (`pi-coding-agent`) | `~/.pi/agent/AGENTS.md` | `~/.agents/skills/` (native) | `~/.pi/agent/mcp.json` (via `pi-mcp-adapter`) | `~/.pi/agent/sessions/**/*.jsonl` |
-| `zah` | `~/.config/zah/AGENTS.md` | `~/.agents/skills/` (native default) | `~/.config/zah/mcp.json` (`mcpServers`, enabled entries) | `.harness/**/sessionlog*` |
+| ZGCAI Agent Harness (`zah`) | `~/.config/zah/AGENTS.md` | `~/.agents/skills/` (native default) | `~/.config/zah/mcp.json` (`mcpServers`, enabled entries) | `.harness/**/sessionlog*` |
 
 ## Ancestor Walk Boundaries and Canonical Repository Rules
 
@@ -19,7 +19,7 @@ The six supported CLIs walk ancestor directories with different stopping rules a
 
 - **Claude Code** walks from the working directory all the way to `/` (crossing `.git` boundaries) and loads `CLAUDE.md` files; it falls back to `AGENTS.md` only when zero `CLAUDE.md` files exist along the entire ancestor chain.
 - **OpenCode** walks past `.git` up to `$HOME`, preferring `AGENTS.md` over `CLAUDE.md` in each directory.
-- **Antigravity (AGY)**, **Codex CLI**, and **`zah`** stop at the enclosing `.git` root; AGY loads both `AGENTS.md` and `GEMINI.md` if both exist as distinct files.
+- **Antigravity (AGY)**, **Codex CLI**, and **ZGCAI Agent Harness** stop at the enclosing `.git` root; AGY loads both `AGENTS.md` and `GEMINI.md` if both exist as distinct files.
 
 To guarantee identical rule loading across all six CLIs at any directory depth:
 
@@ -39,7 +39,7 @@ Raw session logs contain model-specific encrypted reasoning blocks, heterogeneou
 
 - **Planned switch (`.brief/STATE.md`)**: Maintain `.brief/STATE.md` (~50 lines, globally gitignored) with task ID and ordered `<source>:<full_session_id>` lineage chain.
 - **Unplanned switch (`agentctl handoff`)**: Extracts a `0600` Markdown brief containing the latest user directives (`#N`, highest priority), initial task anchor (`#1`), compaction summary, status-tagged recent tool trail (`ok` / `error` / `pending`), Git diff SHA-256 digest, and multi-hop lineage chain (`--prev-brief` or `.brief/STATE.md`) without exposing raw filesystem log paths. Optional `--summarize` condenses via `~/.config/agent-secrets/handoff-llm.env` with offline fallback.
-- **On-demand history drill-down (`agentctl history`)**: `list`, `outline`, `search`, and `turn` query any of the six agents using stable human-anchored turn numbers (`#1..#N`), AGY `transcript_full.jsonl` line-locked hydration, `zah` backward-linked `seg` (`prevGen` + `prevLen` + CRC32) chain validation, read-only SQLite transactions, recursive tool-argument secret redaction, and strict UTF-8 byte budgets (`--max-bytes`, default 16 KiB, max 64 KiB).
+- **On-demand history drill-down (`agentctl history`)**: `list`, `outline`, `search`, and `turn` query any of the six agents using stable human-anchored turn numbers (`#1..#N`), AGY `transcript_full.jsonl` line-locked hydration, ZGCAI Agent Harness backward-linked `seg` (`prevGen` + `prevLen` + CRC32) chain validation, read-only SQLite transactions, recursive tool-argument secret redaction, and strict UTF-8 byte budgets (`--max-bytes`, default 16 KiB, max 64 KiB).
 
 ## Environment Doctor and Deep Configuration Audit
 

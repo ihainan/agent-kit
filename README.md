@@ -1,6 +1,6 @@
 # agent-kit
 
-Zero-dependency configuration compiler, environment auditor, and cross-agent session handoff toolkit for coding agents on Linux and macOS. Maintains one neutral source of rules, skills, and MCP server definitions across Claude Code, Antigravity (AGY), OpenAI Codex CLI, OpenCode, Pi, and `zah` using only the Python 3.11+ standard library.
+Zero-dependency configuration compiler, environment auditor, and cross-agent session handoff toolkit for coding agents on Linux and macOS. Maintains one neutral source of rules, skills, and MCP server definitions across Claude Code, Antigravity (AGY), OpenAI Codex CLI, OpenCode, Pi, and ZGCAI Agent Harness (CLI: `zah`) using only the Python 3.11+ standard library.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
@@ -33,7 +33,7 @@ Zero-dependency configuration compiler, environment auditor, and cross-agent ses
 | Codex CLI (`0.177+`) | `~/.codex/AGENTS.md` | `AGENTS.md` | `~/.agents/skills/` (native) | `~/.codex/config.toml` (managed block) | `~/.codex/sessions/**/*.jsonl` |
 | OpenCode (`1.x` / `2.x`) | `~/.config/opencode/AGENTS.md` | `AGENTS.md` | `~/.agents/skills/` (native in `1.19.6+`) | `~/.config/opencode/opencode.json` | `~/.local/share/opencode/opencode.db` |
 | Pi (`pi-coding-agent`) | `~/.pi/agent/AGENTS.md` | `AGENTS.md` | `~/.agents/skills/` (native) | `~/.pi/agent/mcp.json` | `~/.pi/agent/sessions/**/*.jsonl` |
-| `zah` | `~/.config/zah/AGENTS.md` | `AGENTS.md` | `~/.agents/skills/` (native) | `~/.config/zah/mcp.json` | `.harness/**/sessionlog*` (CRC32 `seg` chain) |
+| ZGCAI Agent Harness (`zah`) | `~/.config/zah/AGENTS.md` | `AGENTS.md` | `~/.agents/skills/` (native) | `~/.config/zah/mcp.json` | `.harness/**/sessionlog*` (CRC32 `seg` chain) |
 
 ## Getting Started
 
