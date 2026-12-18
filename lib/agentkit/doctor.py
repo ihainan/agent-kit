@@ -533,12 +533,14 @@ def run_config_audit(
 
     # --- G3. Global skill directories hygiene ---
     shared_skills = home / ".agents" / "skills"
-    for sk_label, sk_root in (
-        ("shared", shared_skills),
+    cli_skill_roots: tuple[tuple[str, Path], ...] = (
         ("claude", home / ".claude" / "skills"),
         ("agy", home / ".gemini" / "config" / "skills"),
         ("codex", home / ".codex" / "skills"),
-    ):
+    )
+    cli_root_prefixes = tuple(str(p) + os.sep for _, p in cli_skill_roots)
+
+    for sk_label, sk_root in (("shared", shared_skills), *cli_skill_roots):
         if not sk_root.is_dir():
             continue
         for entry in sorted(sk_root.iterdir()):
@@ -553,17 +555,63 @@ def run_config_audit(
                     f"失效的技能软链接（目标 {os.readlink(entry)} 不存在）",
                     f"rm \"{entry}\" && agentctl sync",
                 )
-            elif sk_label == "claude" and entry.is_dir() and not entry.is_symlink():
+                continue
+
+            if sk_label == "shared":
+                if entry.is_symlink():
+                    raw_target = os.readlink(entry)
+                    abs_target = str((entry.parent / raw_target).resolve()) if not os.path.isabs(raw_target) else raw_target
+                    if any(abs_target.startswith(pref) or raw_target.startswith(pref) for pref in cli_root_prefixes):
+                        add(
+                            "warn",
+                            "global",
+                            "reverse_skill_symlink",
+                            str(entry),
+                            f"公共技能目录反向软链到了单一 CLI 目录 ({raw_target})，违背 ~/.agents/skills 单真源方向",
+                            f"rm \"{entry}\" && mv \"{abs_target.rstrip('/')}\" \"{entry}\" && ln -s \"{entry}\" \"{abs_target.rstrip('/')}\"",
+                        )
+            else:
                 peer = shared_skills / entry.name
-                if not peer.exists():
-                    add(
-                        "warn",
-                        "global",
-                        "claude_only_isolated_skill",
-                        str(entry),
-                        f"技能 '{entry.name}' 仅存放在 ~/.claude/skills/ 实体目录，AGY / Codex / OpenCode / zah 无法读取",
-                        f"mv \"{entry}\" \"{peer}\" && ln -s \"{peer}\" \"{entry}\"",
-                    )
+                if entry.is_dir() and not entry.is_symlink():
+                    if not peer.exists() and not peer.is_symlink():
+                        code_name = "claude_only_isolated_skill" if sk_label == "claude" else "cli_only_isolated_skill"
+                        add(
+                            "warn",
+                            "global",
+                            code_name,
+                            str(entry),
+                            f"技能 '{entry.name}' 仅存放在 {sk_root} 实体目录，其他智能体 CLI 无法读取",
+                            f"mv \"{entry}\" \"{peer}\" && ln -s \"{peer}\" \"{entry}\"",
+                        )
+                    else:
+                        add(
+                            "warn",
+                            "global",
+                            "duplicate_skill_real_dirs",
+                            str(entry),
+                            f"技能 '{entry.name}' 在 {sk_root} 与 {shared_skills} 各存一份独立实体目录（未建软链），升级任一侧会导致多智能体版本分叉",
+                            f"diff -rq \"{peer}\" \"{entry}\" 核对保留最新版至 \"{peer}\"，备份并移除 \"{entry}\" 后执行: ln -s \"{peer}\" \"{entry}\"",
+                        )
+                elif entry.is_symlink() and peer.exists():
+                    raw_target = os.readlink(entry)
+                    if os.path.realpath(entry) != os.path.realpath(peer):
+                        add(
+                            "warn",
+                            "global",
+                            "diverged_skill_symlink",
+                            str(entry),
+                            f"技能软链 '{entry}' 指向 {raw_target}，与公共技能目录 '{peer}' 真源不一致",
+                            f"ln -sfn \"{peer}\" \"{entry}\"",
+                        )
+                    elif any(raw_target.startswith(pref) for pref in cli_root_prefixes):
+                        add(
+                            "warn",
+                            "global",
+                            "indirect_cli_skill_symlink",
+                            str(entry),
+                            f"技能软链 '{entry}' 绕行指向另一 CLI 目录 ({raw_target})，应直指公共目录 '{peer}'",
+                            f"ln -sfn \"{peer}\" \"{entry}\"",
+                        )
 
     # --- P1..P3. Workspace, Repo & Subdirectory Rule Hierarchy Audit ---
     ws_roots: list[Path] = [Path(d).resolve() for d in (profile.get("workspace_dirs") or []) if Path(d).is_dir()]

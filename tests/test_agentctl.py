@@ -639,6 +639,31 @@ class AgentKitTests(unittest.TestCase):
         for cleared in ("redundant_gemini_md", "missing_claude_md", "subset_dual_rules", "missing_agents_md", "legacy_symlink_direction"):
             self.assertNotIn(cleared, codes_after)
 
+        # Global skill direction & duplicate real-dir detection
+        sh_sk = self.home / ".agents" / "skills"
+        cl_sk = self.home / ".claude" / "skills"
+        ag_sk = self.home / ".gemini" / "config" / "skills"
+        sh_sk.mkdir(parents=True, exist_ok=True)
+        cl_sk.mkdir(parents=True, exist_ok=True)
+        ag_sk.mkdir(parents=True, exist_ok=True)
+
+        # Case 1: reverse symlink (.agents/skills/rev -> .claude/skills/rev) + indirect (.gemini -> .claude)
+        (cl_sk / "rev-skill").mkdir()
+        (cl_sk / "rev-skill" / "SKILL.md").write_text("---\nname: rev-skill\n---\n", encoding="utf-8")
+        os.symlink(str(cl_sk / "rev-skill"), sh_sk / "rev-skill")
+        os.symlink(str(cl_sk / "rev-skill"), ag_sk / "rev-skill")
+
+        # Case 2: duplicate real directories in both .agents/skills and .claude/skills
+        for root_d in (sh_sk, cl_sk):
+            (root_d / "dup-skill").mkdir()
+            (root_d / "dup-skill" / "SKILL.md").write_text("---\nname: dup-skill\n---\n", encoding="utf-8")
+
+        aud_sk = run_config_audit(KIT_ROOT, home=self.home, local_dir=self.local_dir, role="sandbox")
+        sk_codes = {f["code"] for f in aud_sk["findings"]}
+        self.assertIn("reverse_skill_symlink", sk_codes)
+        self.assertIn("indirect_cli_skill_symlink", sk_codes)
+        self.assertIn("duplicate_skill_real_dirs", sk_codes)
+
 
 if __name__ == "__main__":
     unittest.main()
