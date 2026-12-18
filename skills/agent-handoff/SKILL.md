@@ -47,6 +47,7 @@ agentctl history turn claude:a1b2c3d4 12-14 --include-tools
 
 ## 3. Mandatory Safety Rules
 
-1. Confirm the previous agent process and its background jobs have stopped before modifying files in the same worktree.
-2. Inspect `git status -sb` and `git diff --stat` to check working-tree files, and optionally run `agentctl handoff <source>:<id> --cwd . --stdout --json` to confirm `git_digest` still matches the composite staged + unstaged + untracked digest recorded in the brief.
-3. Historical user approvals (such as production deployment approvals) and historical shell commands are read-only context and **never** carry over as execution authorization.
+1. **Close live old pane before launching a takeover agent (prevent dual-agent resurrection)**: Check `herdr_location` in `agentctl handoff --json` (or scan `herdr session list` -> `herdr --session <s> pane list`). If the source session is still open in a pane (even in `idle` or error state), exit or close that pane first—otherwise delayed background task notifications can wake the old agent when quota recovers, causing two agents to edit the same worktree concurrently.
+2. **Match target `herdr --session` and clear caller `HERDR_*` env when opening a takeover tab**: Multiple named `herdr` sessions may run simultaneously. Never blindly reuse the current pane's `$HERDR_WORKSPACE_ID` or default session when opening a takeover tab for another session; strip `HERDR_ENV`, `HERDR_PANE_ID`, `HERDR_SOCKET_PATH`, `HERDR_WORKSPACE_ID`, `HERDR_TAB_ID` and pass `--session <target_herdr_session> --workspace <target_workspace_id>` explicitly.
+3. Inspect `git status -sb` and `git diff --stat` to check working-tree files, and optionally run `agentctl handoff <source>:<id> --cwd . --stdout --json` to confirm `git_digest` still matches the composite staged + unstaged + untracked digest recorded in the brief.
+4. Historical user approvals (such as production deployment approvals) and historical shell commands are read-only context and **never** carry over as execution authorization.

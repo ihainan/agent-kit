@@ -331,6 +331,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(res["markdown"], end="")
             else:
                 print(f"[agentctl handoff] {res['handle']} ({res['turns_extracted']} turns) -> {res['output']} ({res['mode']})")
+                hl = res.get("herdr_location")
+                if hl:
+                    print(
+                        f"  ! [WARNING] Source session is STILL LIVE in 'herdr --session {hl['herdr_session']}' "
+                        f"workspace={hl['workspace_id']} ({hl.get('workspace_label', '')}) pane={hl['pane_id']} status={hl['agent_status']}. "
+                        "Close/exit that old pane BEFORE launching a takeover agent so background notifications cannot wake it!",
+                        file=sys.stderr,
+                    )
             return 0
 
         if args.cmd == "history":

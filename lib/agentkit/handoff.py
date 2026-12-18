@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 import urllib.error
@@ -28,6 +29,67 @@ from .history import (
 HANDOFF_MAX_BYTES = 18 * 1024
 HANDLE_TOKEN_RE = re.compile(r"(?:`|\b)((?:claude|agy|codex|opencode|pi|zah):[A-Za-z0-9_.-]+)(?:`|\b)")
 UUID_TOKEN_RE = re.compile(r"\b([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b")
+CLEAN_HERDR_ENV_KEYS = ("HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", "HERDR_WORKSPACE_ID", "HERDR_TAB_ID")
+
+
+def detect_herdr_pane_for_session(session_id: str, home: Path) -> dict[str, str] | None:
+    """Locate which named `herdr` session & workspace currently hosts `session_id` (if `herdr` is running on this host)."""
+    try:
+        if home.resolve() != Path.home().resolve():
+            return None
+    except OSError:
+        return None
+    herdr_bin = shutil.which("herdr")
+    if not herdr_bin or not session_id:
+        return None
+
+    clean_env = {k: v for k, v in os.environ.items() if k not in CLEAN_HERDR_ENV_KEYS}
+    try:
+        s_res = subprocess.run([herdr_bin, "session", "list"], capture_output=True, text=True, env=clean_env, timeout=1.5)
+    except Exception:
+        return None
+    if s_res.returncode != 0:
+        return None
+
+    running_sessions: list[str] = []
+    for ln in s_res.stdout.splitlines()[1:]:
+        parts = ln.split()
+        if len(parts) >= 2 and parts[1] == "running":
+            running_sessions.append(parts[0])
+
+    target_lower = session_id.lower()
+    for sname in running_sessions:
+        try:
+            p_res = subprocess.run([herdr_bin, "--session", sname, "pane", "list"], capture_output=True, text=True, env=clean_env, timeout=1.5)
+            if p_res.returncode != 0:
+                continue
+            panes = ((json.loads(p_res.stdout).get("result") or {}).get("panes") or [])
+        except Exception:
+            continue
+        for p in panes:
+            ag_sess = p.get("agent_session") or {}
+            val = str(ag_sess.get("value") or "")
+            if val and val.lower() == target_lower:
+                wid = str(p.get("workspace_id") or "")
+                ws_label = ""
+                try:
+                    w_res = subprocess.run([herdr_bin, "--session", sname, "workspace", "list"], capture_output=True, text=True, env=clean_env, timeout=1.5)
+                    if w_res.returncode == 0:
+                        for w in ((json.loads(w_res.stdout).get("result") or {}).get("workspaces") or []):
+                            if str(w.get("workspace_id") or "") == wid:
+                                ws_label = str(w.get("label") or "")
+                                break
+                except Exception:
+                    pass
+                return {
+                    "herdr_session": sname,
+                    "workspace_id": wid,
+                    "workspace_label": ws_label,
+                    "tab_id": str(p.get("tab_id") or ""),
+                    "pane_id": str(p.get("pane_id") or ""),
+                    "agent_status": str(p.get("agent_status") or "unknown"),
+                }
+    return None
 
 
 def infer_parent_handles_from_prompt(first_user_text: str, *, current_source: str, current_sid: str, home: Path, cwd: Path) -> list[str]:
@@ -303,6 +365,7 @@ def generate_handoff(
     cand = resolve_handle(prefix, source=source, home=home, cwd=cwd, any_cwd=effective_any_cwd)
     pt = parse_transcript(cand, hydrate_agy_full=True, hydrate_agy_generic=False)
     git_info = compute_git_snapshot(cwd)
+    herdr_loc = detect_herdr_pane_for_session(pt.session_id, home)
 
     prior_task_id, prior_chain = extract_lineage_from_brief(prev_brief, cwd)
     if not prior_chain and pt.turns:
@@ -397,6 +460,19 @@ def generate_handoff(
     else:
         code_line = f"`{git_info['cwd']}`（非 Git 仓库目录）"
 
+    herdr_header_line = ""
+    live_pane_warn = ""
+    if herdr_loc:
+        ws_disp = f"{herdr_loc['workspace_id']} ({herdr_loc['workspace_label']})" if herdr_loc.get("workspace_label") else herdr_loc["workspace_id"]
+        herdr_header_line = (
+            f"\n- 终端工作台位置（原会话所在 `herdr`）：`herdr --session {herdr_loc['herdr_session']}` · "
+            f"workspace `{ws_disp}` · tab `{herdr_loc['tab_id']}` · pane `{herdr_loc['pane_id']}`（状态：`{herdr_loc['agent_status']}`）"
+        )
+        live_pane_warn = (
+            f"\n> **并发撞车告警**：原会话 `{pt.handle}` 进程仍驻留在 `herdr --session {herdr_loc['herdr_session']}` 的窗格 "
+            f"`{herdr_loc['pane_id']}`（当前状态 `{herdr_loc['agent_status']}`）。启动新智能体接手前**必须先退出或关闭该旧窗格**，否则迟到的后台任务通知会重新唤醒旧智能体与新智能体同时改写同一工作树！\n"
+        )
+
     last_hint = max(1, total_turns - 2)
     range_hint = f"{last_hint}-{total_turns}" if total_turns >= 2 else "1"
 
@@ -405,8 +481,8 @@ def generate_handoff(
 - 直接来源句柄：`{pt.handle}`
 - 接力来源链：{chain_str}
 - 会话规模与覆盖度：{cov_note}
-- 代码位置与校验：{code_line}
-
+- 代码位置与校验：{code_line}{herdr_header_line}
+{live_pane_warn}
 ## 1. 最新用户要求与首轮任务锚点（以最新要求为准）
 {anchors_md}
 
@@ -450,6 +526,7 @@ agentctl history turn {pt.handle} {range_hint} --include-tools
         "mode": llm_note,
         "turns_extracted": total_turns,
         "has_summary": bool(pt.summaries),
+        "herdr_location": herdr_loc,
     }
     if to_stdout:
         res["markdown"] = safe_doc
