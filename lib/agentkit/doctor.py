@@ -104,7 +104,17 @@ def run_doctor(kit_root: Path, *, home: Path, local_dir: Path, role: str | None 
     dual_issues: list[str] = []
     checked_repos = 0
     for ws in ws_dirs:
-        candidates = [ws, *[c for c in sorted(ws.iterdir()) if c.is_dir() and (c / ".git").exists()]]
+        candidates = [
+            ws,
+            *[
+                c for c in sorted(ws.iterdir())
+                if c.is_dir()
+                and not c.is_symlink()
+                and c.name not in ("Archived", "References")
+                and ".bk." not in c.name
+                and (c / ".git").is_dir()
+            ],
+        ]
         for repo in candidates:
             cm = repo / "CLAUDE.md"
             am = repo / "AGENTS.md"
@@ -117,12 +127,15 @@ def run_doctor(kit_root: Path, *, home: Path, local_dir: Path, role: str | None 
                     dual_issues.append(f"{repo.name}: distinct non-symlink AGENTS.md & CLAUDE.md")
                 else:
                     dual_issues.append(f"{repo.name}: duplicate non-symlink AGENTS.md & CLAUDE.md")
+            elif am.is_symlink() and cm.is_file() and not cm.is_symlink():
+                checked_repos += 1
+                dual_issues.append(f"{repo.name}: legacy symlink direction AGENTS.md -> CLAUDE.md (prefer AGENTS.md canonical)")
             elif cm.exists() and not am.exists():
                 checked_repos += 1
-                dual_issues.append(f"{repo.name}: missing AGENTS.md symlink")
+                dual_issues.append(f"{repo.name}: legacy CLAUDE.md only (migrate to AGENTS.md + CLAUDE.md->AGENTS.md)")
             elif am.exists() and not cm.exists():
                 checked_repos += 1
-                dual_issues.append(f"{repo.name}: missing CLAUDE.md symlink (skipped by Claude under parent CLAUDE.md)")
+                dual_issues.append(f"{repo.name}: missing CLAUDE.md -> AGENTS.md compatibility symlink")
             elif cm.exists() or am.exists():
                 checked_repos += 1
             if gm.is_file() and not gm.is_symlink() and (cm.exists() or am.exists()):
@@ -256,6 +269,8 @@ SKIP_SCAN_DIRS = {
     ".brief",
     ".worktrees",
     "worktrees",
+    "Archived",
+    "References",
 }
 
 
@@ -565,7 +580,11 @@ def run_config_audit(
         ws_has_git = _safe_exists(ws / ".git")
         all_child_git = [
             c for c in sorted(ws.iterdir())
-            if c.is_dir() and not c.is_symlink() and _safe_exists(c / ".git")
+            if c.is_dir()
+            and not c.is_symlink()
+            and c.name not in SKIP_SCAN_DIRS
+            and ".bk." not in c.name
+            and _safe_exists(c / ".git")
         ] if not ws_has_git else []
         child_git_repos: list[Path] = []
         for c in all_child_git:
@@ -628,16 +647,15 @@ def run_config_audit(
 
                 if cm_valid and am_valid:
                     if os.path.realpath(cm) == os.path.realpath(am):
-                        canon_file = cm if not cm.is_symlink() else am
-                        # Check if symlink uses fragile absolute path instead of same-dir relative filename
-                        if am.is_symlink() and os.readlink(am) != "CLAUDE.md":
+                        canon_file = am if not am.is_symlink() else cm
+                        if am.is_symlink():
                             auto_alignable_dirs.append(str(rdir))
                             add(
                                 "warn",
                                 "project",
-                                "non_relative_rule_symlink",
+                                "legacy_symlink_direction",
                                 str(rdir),
-                                f"AGENTS.md 软链接使用了非同目录相对路径 ({os.readlink(am)})，跨机器克隆后易断裂",
+                                f"当前为旧向软链接 AGENTS.md -> {os.readlink(am)}（最佳实践统一以 AGENTS.md 为实体文件、CLAUDE.md -> AGENTS.md 为兼容软链）",
                                 f"agentctl align-repo \"{rdir}\"",
                             )
                         elif cm.is_symlink() and os.readlink(cm) != "AGENTS.md":
@@ -686,7 +704,7 @@ def run_config_audit(
                         "project",
                         "missing_agents_md",
                         str(rdir),
-                        f"仅有 CLAUDE.md ({cm.stat().st_size} B)，缺少同目录 AGENTS.md 软链接（AGY 无法直接加载）",
+                        f"仅有旧版 CLAUDE.md ({cm.stat().st_size} B)，需迁移为实体 AGENTS.md + 兼容软链 CLAUDE.md -> AGENTS.md",
                         f"agentctl align-repo \"{rdir}\"",
                     )
                 elif am_valid and not cm_valid:

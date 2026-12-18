@@ -331,9 +331,11 @@ class AgentKitTests(unittest.TestCase):
 
         (repo / "AGENTS.md").write_text("# Old Rules\n- Keep tests green\n", encoding="utf-8")
         msg = align_repo_rules(repo)
-        self.assertIn("replaced_with_symlink", msg)
-        self.assertTrue((repo / "AGENTS.md").is_symlink())
-        self.assertEqual(os.readlink(repo / "AGENTS.md"), "CLAUDE.md")
+        self.assertIn("consolidated_into_agents_md", msg)
+        self.assertTrue((repo / "CLAUDE.md").is_symlink())
+        self.assertFalse((repo / "AGENTS.md").is_symlink())
+        self.assertEqual(os.readlink(repo / "CLAUDE.md"), "AGENTS.md")
+        self.assertIn("Use plain Chinese", (repo / "AGENTS.md").read_text(encoding="utf-8"))
 
         idx = self.home / "MEMORY.md"
         r1 = memory_link_entry(idx, "[Design](design.md) — notes")
@@ -609,11 +611,13 @@ class AgentKitTests(unittest.TestCase):
 
         # Remediate with align_repo_rules and verify audit clears those project rule issues
         res_ws = align_repo_rules(ws, clean_gemini=True)
+        self.assertIn("migrated_to_canonical_agents_md", res_ws)
         self.assertIn("removed redundant GEMINI.md", res_ws)
         self.assertFalse((ws / "GEMINI.md").exists())
+        self.assertEqual(os.readlink(ws / "CLAUDE.md"), "AGENTS.md")
 
         res_new = align_repo_rules(r_new)
-        self.assertIn("created_reverse_symlink", res_new)
+        self.assertIn("created_claude_symlink", res_new)
         self.assertTrue((r_new / "CLAUDE.md").is_symlink())
         self.assertEqual(os.readlink(r_new / "CLAUDE.md"), "AGENTS.md")
         # Idempotency: running align_repo_rules again on CLAUDE.md -> AGENTS.md must NOT create a mutual symlink loop!
@@ -622,16 +626,17 @@ class AgentKitTests(unittest.TestCase):
         self.assertTrue((r_new / "AGENTS.md").is_file() and not (r_new / "AGENTS.md").is_symlink())
 
         res_old = align_repo_rules(r_old)
-        self.assertIn("replaced_with_symlink", res_old)
-        self.assertEqual(os.readlink(r_old / "AGENTS.md"), "CLAUDE.md")
+        self.assertIn("consolidated_into_agents_md", res_old)
+        self.assertEqual(os.readlink(r_old / "CLAUDE.md"), "AGENTS.md")
+        self.assertIn("Rule B", (r_old / "AGENTS.md").read_text(encoding="utf-8"))
 
         res_sub = align_repo_rules(sub_pkg)
-        self.assertIn("created_symlink", res_sub)
-        self.assertEqual(os.readlink(sub_pkg / "AGENTS.md"), "CLAUDE.md")
+        self.assertIn("migrated_claude_to_agents_md", res_sub)
+        self.assertEqual(os.readlink(sub_pkg / "CLAUDE.md"), "AGENTS.md")
 
         aud_after = run_config_audit(KIT_ROOT, home=self.home, local_dir=self.local_dir, role="sandbox")
         codes_after = {f["code"] for f in aud_after["findings"]}
-        for cleared in ("redundant_gemini_md", "missing_claude_md", "subset_dual_rules", "missing_agents_md"):
+        for cleared in ("redundant_gemini_md", "missing_claude_md", "subset_dual_rules", "missing_agents_md", "legacy_symlink_direction"):
             self.assertNotIn(cleared, codes_after)
 
 

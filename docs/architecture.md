@@ -33,7 +33,7 @@ Raw session logs contain model-specific encrypted reasoning blocks, heterogeneou
 `agentctl doctor` performs six role-aware checks:
 
 1. **Rule and skill size budgets**: Verifies every compiled rule file (after expanding `@[label](path)` includes) stays below `23,500` bytes (`MEMORY.md` warns above `18,000` bytes) and total serialized skill frontmatter stays within `45,000` characters.
-2. **Repository dual-rule consistency**: Verifies `AGENTS.md` symlinks are unbroken and warns if distinct regular `AGENTS.md` and `CLAUDE.md` files coexist in the same repository directory.
+2. **Repository rule standard & deep config audit (`agentctl audit`)**: Enforces `AGENTS.md` as the sole canonical project rule file paired with a same-directory relative symlink `CLAUDE.md -> AGENTS.md` (and cleans redundant `GEMINI.md` files), ensuring identical rule loading across all 6 CLIs regardless of parent directory `CLAUDE.md` files or `.git` boundary differences.
 3. **Non-interactive shell `PATH`**: Tests clean non-login `sh -c` and compiled MCP `env.PATH` resolution for role-required binaries (`node >= 22`, etc.).
 4. **Proxy bypass rules**: Confirms `NO_PROXY` / `no_proxy` includes loopback and configured private subnets when an HTTP proxy is active.
 5. **Temporary disk and build caches**: Checks `/tmp` free space (`>= 1 GiB`) and verifies `GOTMPDIR`/`GOCACHE` point to configured data-disk cache directories on primary build hosts.

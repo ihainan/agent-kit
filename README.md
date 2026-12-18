@@ -4,7 +4,7 @@ Zero-dependency configuration compiler, environment doctor, and cross-agent sess
 
 ## Overview
 
-- **Single source for global and project rules**: Compiles `rules/GLOBAL.md` plus thin per-agent overlays into native rule files (`CLAUDE.md`, `GEMINI.md`, `AGENTS.md`) and aligns dual-rule repositories with POSIX relative symlinks (`AGENTS.md -> CLAUDE.md`).
+- **Single source for global and project rules**: Compiles `rules/GLOBAL.md` plus thin per-agent overlays into native rule files (`CLAUDE.md`, `GEMINI.md`, `AGENTS.md`) and converges repository rules onto the single canonical standard (`AGENTS.md` as the regular file + relative symlink `CLAUDE.md -> AGENTS.md`).
 - **Shared skills over heavy MCP**: Consolidates `SKILL.md` packages under `~/.agents/skills/` (including lightweight CLI skills for Bitwarden, Tavily, and Notion) while compiling stateful MCP servers (such as Playwright) into Claude JSON, AGY JSON, Codex TOML, OpenCode 1.x/2.x JSON, Pi JSON, and `zah` JSON.
 - **Two-tier cross-agent task handoff and history drill-down**: Extracts compact, secret-masked `HANDOFF.md` briefs (`0600`) carrying latest user directives, initial task anchors, tool trails, and multi-hop session lineage (`<source>:<id>`), paired with `agentctl history` (`list`, `outline`, `search`, `turn`) to inspect historical decisions across all 6 agent storage formats without reading raw unmasked logs.
 - **Role-based multi-host setup**: Adapts `$HOME`, non-interactive `PATH`, build cache paths, and proxy bypass lists across Linux servers and macOS machines without storing credentials in Git.
@@ -40,7 +40,7 @@ agentctl mcp disable notion --agent all
 # Audit all global & project/subdirectory agent configs and show exact remediation commands
 agentctl audit
 
-# Align repository rules bidirectionally (AGENTS.md <-> CLAUDE.md) and clean redundant GEMINI.md
+# Converge repository rules onto canonical AGENTS.md + relative symlink CLAUDE.md -> AGENTS.md (and clean redundant GEMINI.md)
 agentctl align-repo /path/to/repo --clean-gemini
 
 # Append a pointer to a shared memory index under file lock
