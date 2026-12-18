@@ -34,6 +34,8 @@ SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{12,}"), r"\1***"),
     (re.compile(r'(?i)("(?:[A-Za-z0-9_-]{0,48}?(?:api[_-]?key|token|secret|password|passwd|cookie|authorization|credential|private[_-]?key))"\s*:\s*")([^"\r\n]{6,})(")'), r"\1***\3"),
     (re.compile(r"(?i)(?<![A-Za-z0-9_-])((?:[A-Za-z0-9_-]{0,48}?(?:api[_-]?key|token|secret|password|passwd|cookie|credential|private[_-]?key))\s*[:=]\s*['\"]?)([^\s'\"&;,]{8,})"), r"\1***"),
+    (re.compile(r"((?:密码|口令)\s*(?:是|为|[:：])\s*)([^\s,，。;；'\"`]{6,48})"), r"\1***"),
+    (re.compile(r"((?:认证|登录)[^。\r\n]{0,16}?[,，:：]\s*[A-Za-z0-9_.@-]{3,32}\s*[,，/]\s*)(?=[A-Za-z0-9!@#$%^&*_+=.-]*[A-Za-z])(?=[A-Za-z0-9!@#$%^&*_+=.-]*\d)[A-Za-z0-9!@#$%^&*_+=.-]{8,48}"), r"\1***"),
 ]
 
 
