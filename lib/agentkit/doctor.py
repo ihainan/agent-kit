@@ -347,7 +347,7 @@ def _scan_rule_dirs_in_repo(repo_root: Path, max_depth: int = 3) -> list[Path]:
                     continue
                 if child.name in SKIP_SCAN_DIRS or child.name.startswith("."):
                     continue
-                if depth > 0 and _safe_exists(child / ".git"):
+                if _safe_exists(child / ".git"):
                     continue
             except OSError:
                 continue

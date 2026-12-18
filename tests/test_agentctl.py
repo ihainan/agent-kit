@@ -598,11 +598,17 @@ class AgentKitTests(unittest.TestCase):
         sub_pkg = r_old / "backend"
         sub_pkg.mkdir()
         (sub_pkg / "CLAUDE.md").write_text("# Backend\n- Subdir rule\n", encoding="utf-8")
+        # Direct 1st-level nested third-party .git clone inside r_old must be skipped
+        vendored_clone = r_old / "third-party-clone"
+        (vendored_clone / ".git").mkdir(parents=True)
+        (vendored_clone / "CLAUDE.md").write_text("# Upstream\n- A\n", encoding="utf-8")
+        (vendored_clone / "AGENTS.md").write_text("# Upstream\n- B\n", encoding="utf-8")
 
         # Configure workspace_dirs in local/host.json and run audit
         (self.local_dir / "host.json").write_text(json.dumps({"workspace_dirs": [str(ws)]}), encoding="utf-8")
         aud = run_config_audit(KIT_ROOT, home=self.home, local_dir=self.local_dir, role="sandbox")
         codes = {f["code"] for f in aud["findings"]}
+        self.assertNotIn("diverged_dual_rules", codes, "1st-level nested .git clone must be skipped")
         self.assertIn("parent_workspace_git_boundary_split", codes)
         self.assertIn("redundant_gemini_md", codes)
         self.assertIn("missing_claude_md", codes)
