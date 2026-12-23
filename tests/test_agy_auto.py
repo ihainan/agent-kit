@@ -488,7 +488,7 @@ class TestScopesAndScripts(BaseHookTestCase):
         bad_payload = self.make_pre_payload("ls", tool_call_id="call-bad-1")
         bad_payload["toolCall"]["args"]["CommandLine"] = None
         res = hook.evaluate_hook_payload(bad_payload)
-        self.assertEqual(res.get("decision"), "ask")
+        self.assertEqual(res.get("decision"), "force_ask")
         pkey = hook.make_pending_key("conv-main-1", "conv-main-1", "call-bad-1")
         self.assertIn(pkey, self.read_state()["pending_asks"])
 
@@ -577,7 +577,7 @@ class TestScopesAndScripts(BaseHookTestCase):
             r3 = hook.evaluate_hook_payload(
                 self.make_pre_payload("ssh host-a 'touch demo'", cid="conv-ro", root_cid="conv-ro", transcript_path=str(tpath))
             )
-            self.assertEqual(r3.get("decision"), "ask")
+            self.assertEqual(r3.get("decision"), "force_ask")
             self.assertEqual(srv.count(), 2)
 
         grant_a = {"scopes": ["host:host-a:rw"]}
@@ -744,7 +744,7 @@ class TestMultiProviderFallback(BaseHookTestCase):
         res_hi = hook.evaluate_hook_payload(
             self.make_pre_payload("ssh prod-jump.example.com 'helm rollback a 1'", last_user_input="hi")
         )
-        self.assertEqual(res_hi.get("decision"), "ask")
+        self.assertEqual(res_hi.get("decision"), "force_ask")
 
     def test_19_slow_trickle_http_stopped_by_hard_wall_clock_timeout(self) -> None:
         body = json.dumps(make_openai_ok("auto_approve", "too slow")[1])
@@ -900,7 +900,7 @@ class TestTranscriptAndStopRevocation(BaseHookTestCase):
                     last_user_input="暂停",
                 )
             )
-            self.assertEqual(res.get("decision"), "ask")
+            self.assertEqual(res.get("decision"), "force_ask")
             self.assertEqual(srv.count(), 1)
             self.assertNotIn("conv-stop", self.read_state()["session_approvals"])
 
@@ -914,7 +914,7 @@ class TestTranscriptAndStopRevocation(BaseHookTestCase):
                 last_user_input="暂停",
             )
         )
-        self.assertEqual(res_offline.get("decision"), "ask")
+        self.assertEqual(res_offline.get("decision"), "force_ask")
 
         ctx_empty = hook.read_conversation_context("", "c-empty", "c-empty", "")
         self.assertEqual(ctx_empty["latest_user_turn_hash"], "")
@@ -939,7 +939,7 @@ class TestPostToolUseStrict(BaseHookTestCase):
                     cmd, cid="child-A", root_cid="root-1", transcript_path=str(tpath), tool_call_id="tc-55"
                 )
             )
-            self.assertEqual(r1.get("decision"), "ask")
+            self.assertEqual(r1.get("decision"), "force_ask")
 
             hook.evaluate_hook_payload(
                 self.make_post_payload(tool_call_id="tc-55", cid="child-OTHER", root_cid="root-1")
@@ -1072,7 +1072,7 @@ class TestStateGuardAndEntrypoint(BaseHookTestCase):
         self.assertEqual(res_deny.get("decision"), "deny")
 
         res_hi = run_main_with_boom(self.make_pre_payload("ssh prod-jump.example.com 'helm upgrade a ./c'"))
-        self.assertEqual(res_hi.get("decision"), "ask")
+        self.assertEqual(res_hi.get("decision"), "force_ask")
 
         self.assertEqual(run_main_with_boom(self.make_pre_payload("echo hi")), {})
         self.assertEqual(run_main_with_boom(self.make_post_payload(tool_call_id="x")), {})
@@ -1569,7 +1569,7 @@ class TestHardeningAndIntegration(BaseHookTestCase):
                     transcript_path=str(tpath),
                 )
             )
-            self.assertEqual(res.get("decision"), "ask")
+            self.assertEqual(res.get("decision"), "force_ask")
             self.assertEqual(len(captured), 1)
             self.assertNotIn("human_approved_scopes", captured[0])
             self.assertEqual(
@@ -1844,7 +1844,7 @@ class TestHardeningAndIntegration(BaseHookTestCase):
                     tool_call_id="tc-race-1",
                 )
             )
-            self.assertEqual(res.get("decision"), "ask")
+            self.assertEqual(res.get("decision"), "force_ask")
             self.assertIn("revoked", res.get("reason", ""))
             st_race = self.read_state()
             self.assertEqual(st_race["turn_scope_approvals"], {})
@@ -2305,7 +2305,7 @@ class TestHardeningAndIntegration(BaseHookTestCase):
                     last_user_input="deploy",
                 )
             )
-            self.assertEqual(res.get("decision"), "ask")
+            self.assertEqual(res.get("decision"), "force_ask")
             mock_opener.assert_not_called()
 
     def test_50_p1_readonly_build_hosts_ro_vs_rw_and_scp(self) -> None:
@@ -2338,7 +2338,7 @@ class TestHardeningAndIntegration(BaseHookTestCase):
         r_rw = hook.evaluate_hook_payload(
             self.make_pre_payload("ssh 198.51.100.20 'touch /tmp/x'", last_user_input="check build host")
         )
-        self.assertEqual(r_rw.get("decision"), "ask")
+        self.assertEqual(r_rw.get("decision"), "force_ask")
 
         self.assertEqual(
             hook.extract_high_impact_scopes("ssh 198.51.100.20 'rm -rf /opt/build'", self.ws_dir, [self.ws_dir]),
@@ -2347,7 +2347,7 @@ class TestHardeningAndIntegration(BaseHookTestCase):
         r_rm = hook.evaluate_hook_payload(
             self.make_pre_payload("ssh 198.51.100.20 'rm -rf /opt/build'", last_user_input="cleanup")
         )
-        self.assertEqual(r_rm.get("decision"), "ask")
+        self.assertEqual(r_rm.get("decision"), "force_ask")
 
         # File copy (scp) to readonly_build_host -> emits :rw scope and asks when offline
         self.assertEqual(
@@ -2357,7 +2357,7 @@ class TestHardeningAndIntegration(BaseHookTestCase):
         r_scp = hook.evaluate_hook_payload(
             self.make_pre_payload("scp a.txt 198.51.100.20:/tmp/", last_user_input="copy file")
         )
-        self.assertEqual(r_scp.get("decision"), "ask")
+        self.assertEqual(r_scp.get("decision"), "force_ask")
 
     def test_51_p1_custom_target_env_propagation_and_stable_python_selection(self) -> None:
         custom_local = self.root / "custom-local-overlay"
@@ -2960,7 +2960,7 @@ class TestHardeningAndIntegration(BaseHookTestCase):
                     last_user_input="<USER_REQUEST>帮我查看日志</USER_REQUEST>",
                 )
             )
-            self.assertEqual(res.get("decision"), "ask")
+            self.assertEqual(res.get("decision"), "force_ask")
             self.assertEqual(len(captured_payloads), 1)
             untrusted = captured_payloads[0]
             self.assertEqual(untrusted["recent_user_messages"][-1], "帮我查看日志")
@@ -3027,7 +3027,7 @@ class TestHardeningAndIntegration(BaseHookTestCase):
                 last_user_input="继续",
             )
         )
-        self.assertEqual(r6.get("decision"), "ask")
+        self.assertEqual(r6.get("decision"), "force_ask")
 
     def test_61_mixed_case_long_user_input_stop_and_dense_small_lines_perf(self) -> None:
         # 1. > 600 byte mixed-case "User_Input" stop record must trigger stop_revoked & wipe grants
@@ -3085,7 +3085,7 @@ class TestHardeningAndIntegration(BaseHookTestCase):
                 last_user_input="",
             )
         )
-        self.assertEqual(res_stop.get("decision"), "ask")
+        self.assertEqual(res_stop.get("decision"), "force_ask")
         st_after = self.read_state()
         self.assertNotIn("c-mixcase", st_after["session_approvals"])
         self.assertEqual(st_after["turn_scope_approvals"], {})
@@ -3178,6 +3178,133 @@ class TestHardeningAndIntegration(BaseHookTestCase):
         )
         self.assertEqual(ctx_reconfirm["recent_user_messages"][-1], "确认")
         self.assertEqual(ctx_reconfirm["recent_assistant_proposals"][-1], "日志正常，是否继续部署？")
+
+    def test_63_force_ask_output_and_oversize_l2a_deny_before_force_ask(self) -> None:
+        # Part 1: Verify all 5 confirmation paths emit "force_ask" (not "ask")
+        # 1a. Layer 3 LLM returns verdict="ask" -> hook outputs decision="force_ask"
+        tpath = self.root / "brain" / "c-force-ask" / "transcript.jsonl"
+        write_jsonl(
+            tpath,
+            [{"type": "USER_INPUT", "content": "<USER_REQUEST>先看看状态</USER_REQUEST>"}],
+        )
+        with MockLLMServer(lambda req: make_openai_ok("ask", "prod mutation unrequested")) as srv:
+            self.write_cfg(base_url=srv.base_url)
+            res_l3 = hook.evaluate_hook_payload(
+                self.make_pre_payload(
+                    "ssh prod-jump.example.com 'helm upgrade app ./chart'",
+                    cid="c-force-ask",
+                    root_cid="c-force-ask",
+                    transcript_path=str(tpath),
+                    tool_call_id="tc-fa-l3",
+                )
+            )
+            self.assertEqual(res_l3.get("decision"), "force_ask")
+
+        # 1b. Offline high-impact degradation -> decision="force_ask"
+        self.write_cfg(base_url="http://127.0.0.1:9/v1", timeout_seconds=0.15)
+        res_offline = hook.evaluate_hook_payload(
+            self.make_pre_payload(
+                "ssh prod-jump.example.com 'helm rollback app 1'",
+                cid="c-force-ask",
+                root_cid="c-force-ask",
+                transcript_path=str(tpath),
+                tool_call_id="tc-fa-offline",
+            )
+        )
+        self.assertEqual(res_offline.get("decision"), "force_ask")
+
+        # 1c. Stop-intent revocation (concurrent in-flight revocation & explicit stop offline) -> decision="force_ask"
+        state_path = str(self.state_path)
+
+        def handler_concurrent_stop(req: dict[str, Any]) -> tuple[int, dict[str, Any], float]:
+            hook._wipe_revoked_session_state(state_path, "c-force-ask")
+            return make_openai_ok("auto_approve", "stale approval")
+
+        with MockLLMServer(handler_concurrent_stop) as srv:
+            self.write_cfg(base_url=srv.base_url)
+            res_revoked = hook.evaluate_hook_payload(
+                self.make_pre_payload(
+                    "ssh prod-jump.example.com 'helm upgrade app ./chart'",
+                    cid="c-force-ask",
+                    root_cid="c-force-ask",
+                    transcript_path=str(tpath),
+                    tool_call_id="tc-fa-revoke",
+                )
+            )
+            self.assertEqual(res_revoked.get("decision"), "force_ask")
+            self.assertIn("revoked", res_revoked.get("reason", ""))
+
+        self.write_cfg(base_url="http://127.0.0.1:9/v1", timeout_seconds=0.15)
+        res_stop_input = hook.evaluate_hook_payload(
+            self.make_pre_payload(
+                "ssh prod-jump.example.com 'helm upgrade app ./chart'",
+                cid="c-force-ask",
+                root_cid="c-force-ask",
+                transcript_path=str(tpath),
+                last_user_input="暂停部署",
+                tool_call_id="tc-fa-stop",
+            )
+        )
+        self.assertEqual(res_stop_input.get("decision"), "force_ask")
+
+        # 1d. Malformed arguments (non-dict args and non-string CommandLine) -> decision="force_ask"
+        bad_args_payload = self.make_pre_payload("ls", tool_call_id="tc-fa-bad-args")
+        bad_args_payload["toolCall"]["args"] = "not-a-dict"
+        res_bad_args = hook.evaluate_hook_payload(bad_args_payload)
+        self.assertEqual(res_bad_args.get("decision"), "force_ask")
+
+        bad_cmd_payload = self.make_pre_payload("ls", tool_call_id="tc-fa-bad-cmd")
+        bad_cmd_payload["toolCall"]["args"]["CommandLine"] = 12345
+        res_bad_cmd = hook.evaluate_hook_payload(bad_cmd_payload)
+        self.assertEqual(res_bad_cmd.get("decision"), "force_ask")
+
+        # 1e. main() top-level exception fallback on high-impact command -> decision="force_ask"
+        stdout_buf = io.StringIO()
+        stdin_buf = io.StringIO(
+            json.dumps(self.make_pre_payload("ssh prod-jump.example.com 'helm upgrade app ./chart'"))
+        )
+        with (
+            mock.patch.object(hook, "evaluate_hook_payload", side_effect=RuntimeError("boom")),
+            mock.patch.object(sys, "stdin", stdin_buf),
+            mock.patch.object(sys, "stdout", stdout_buf),
+        ):
+            rc = hook.main()
+        self.assertEqual(rc, 0)
+        res_main_exc = json.loads(stdout_buf.getvalue())
+        self.assertEqual(res_main_exc.get("decision"), "force_ask")
+
+        # Part 2: Oversize commands (> 32 KiB runs Layer 2A first; > 256 KiB hard deny)
+        pad_40k = "A" * 40960
+        cmd_40k_secret = f"echo {pad_40k}; cat ~/.config/agent-secrets/x.env"
+        self.assertGreater(len(cmd_40k_secret.encode("utf-8")), hook.MAX_COMMAND_LEN)
+        self.assertLessEqual(len(cmd_40k_secret.encode("utf-8")), hook.MAX_L2A_SCAN_LEN)
+        res_40k_secret = hook.evaluate_hook_payload(
+            self.make_pre_payload(cmd_40k_secret, bypass=True, tool_call_id="tc-40k-secret")
+        )
+        self.assertEqual(res_40k_secret.get("decision"), "deny")
+
+        cmd_40k_rm = f"echo {pad_40k} && rm -rf /"
+        res_40k_rm = hook.evaluate_hook_payload(
+            self.make_pre_payload(cmd_40k_rm, bypass=False, tool_call_id="tc-40k-rm")
+        )
+        self.assertEqual(res_40k_rm.get("decision"), "deny")
+
+        cmd_40k_benign = f"echo {pad_40k}"
+        res_40k_benign = hook.evaluate_hook_payload(
+            self.make_pre_payload(cmd_40k_benign, bypass=True, tool_call_id="tc-40k-benign")
+        )
+        self.assertEqual(res_40k_benign.get("decision"), "force_ask")
+        self.assertIn("32 KiB", res_40k_benign.get("reason", ""))
+        pkey_40k = hook.make_pending_key("conv-main-1", "conv-main-1", "tc-40k-benign")
+        self.assertIn(pkey_40k, self.read_state()["pending_asks"])
+
+        cmd_over_256k = "echo " + ("D" * (hook.MAX_L2A_SCAN_LEN + 1024))
+        self.assertGreater(len(cmd_over_256k.encode("utf-8")), hook.MAX_L2A_SCAN_LEN)
+        res_over_256k = hook.evaluate_hook_payload(
+            self.make_pre_payload(cmd_over_256k, bypass=True, tool_call_id="tc-256k-deny")
+        )
+        self.assertEqual(res_over_256k.get("decision"), "deny")
+        self.assertIn("256 KiB", res_over_256k.get("reason", ""))
 
 
 if __name__ == "__main__":

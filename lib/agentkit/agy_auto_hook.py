@@ -51,6 +51,7 @@ from typing import Any
 
 POLICY_VERSION = "v2.2"
 MAX_COMMAND_LEN = 32768
+MAX_L2A_SCAN_LEN = 262144
 MAX_RESPONSE_BYTES = 32768
 MAX_CACHE_ENTRIES = 256
 MAX_PENDING_ASKS = 256
@@ -5839,7 +5840,7 @@ def evaluate_intent_and_layer3(
             home=topo.home,
         )
         return {
-            "decision": "ask",
+            "decision": "force_ask",
             "reason": f"[intent-hook] {reason_detail}",
         }
 
@@ -6122,7 +6123,7 @@ def evaluate_intent_and_layer3(
 
         if concurrently_revoked and high_impact_scopes:
             return {
-                "decision": "ask",
+                "decision": "force_ask",
                 "reason": "[intent-hook] session revoked while classifier was in flight",
             }
 
@@ -6136,7 +6137,7 @@ def evaluate_intent_and_layer3(
                 }
             suffix = f": {reason}" if reason else ""
             return {
-                "decision": "ask",
+                "decision": "force_ask",
                 "reason": f"[intent-hook] L3({safe_tag}) asks confirmation{suffix}",
             }
 
@@ -6216,7 +6217,7 @@ def evaluate_hook_payload(payload: Any) -> dict[str, Any]:
             state_path, root_cid, cid, tool_call_id, set(), "", cwd, "", home=topology.home
         )
         return {
-            "decision": "ask",
+            "decision": "force_ask",
             "reason": "[intent-hook] malformed run_command arguments",
         }
 
@@ -6226,12 +6227,39 @@ def evaluate_hook_payload(payload: Any) -> dict[str, Any]:
             state_path, root_cid, cid, tool_call_id, set(), "", cwd, "", home=topology.home
         )
         return {
-            "decision": "ask",
+            "decision": "force_ask",
             "reason": "[intent-hook] malformed run_command arguments",
         }
     if cmd.strip() == "":
         return {}
-    if len(cmd.encode("utf-8", errors="replace")) > MAX_COMMAND_LEN:
+
+    ws_raw = payload.get("workspacePaths")
+    workspace_paths = (
+        [p for p in ws_raw if isinstance(p, str) and p.strip()]
+        if isinstance(ws_raw, list)
+        else []
+    )
+
+    cmd_byte_len = len(cmd.encode("utf-8", errors="replace"))
+    if cmd_byte_len > MAX_L2A_SCAN_LEN:
+        return {
+            "decision": "deny",
+            "reason": "[intent-hook] command exceeds 256 KiB safety limit",
+        }
+
+    # Layer 2A: Hard deny ONLY (runs for BOTH sandboxed and unsandboxed, up to 256 KiB)
+    l2a_decision = evaluate_layer_2a(
+        cmd,
+        cwd,
+        config_path,
+        state_path,
+        workspace_paths=workspace_paths,
+        topology=topology,
+    )
+    if l2a_decision is not None:
+        return l2a_decision
+
+    if cmd_byte_len > MAX_COMMAND_LEN:
         _record_pending_ask(
             state_path,
             root_cid,
@@ -6244,7 +6272,7 @@ def evaluate_hook_payload(payload: Any) -> dict[str, Any]:
             home=topology.home,
         )
         return {
-            "decision": "ask",
+            "decision": "force_ask",
             "reason": "[intent-hook] command exceeds 32 KiB limit",
         }
 
@@ -6256,12 +6284,6 @@ def evaluate_hook_payload(payload: Any) -> dict[str, Any]:
     else:
         is_unsandboxed = True
 
-    ws_raw = payload.get("workspacePaths")
-    workspace_paths = (
-        [p for p in ws_raw if isinstance(p, str) and p.strip()]
-        if isinstance(ws_raw, list)
-        else []
-    )
     is_subagent = bool(
         isinstance(root_cid_raw, str)
         and isinstance(cid_raw, str)
@@ -6269,18 +6291,6 @@ def evaluate_hook_payload(payload: Any) -> dict[str, Any]:
         and cid_raw.strip()
         and root_cid_raw != cid_raw
     )
-
-    # Layer 2A: Hard deny ONLY (runs for BOTH sandboxed and unsandboxed)
-    l2a_decision = evaluate_layer_2a(
-        cmd,
-        cwd,
-        config_path,
-        state_path,
-        workspace_paths=workspace_paths,
-        topology=topology,
-    )
-    if l2a_decision is not None:
-        return l2a_decision
 
     # Sandboxed short-circuit after Layer 2A passes (< 2 ms, 0 network I/O)
     if not is_unsandboxed:
@@ -6409,7 +6419,7 @@ def main() -> int:
                     high_impact = True
                 if high_impact:
                     err_out = {
-                        "decision": "ask",
+                        "decision": "force_ask",
                         "reason": "[intent-hook] internal error on high-impact command",
                     }
         try:
