@@ -60,6 +60,8 @@ MAX_GRANTS_PER_BUCKET = 64
 PENDING_ASK_TTL_SECONDS = 3600.0
 SESSION_APPROVAL_TTL_SECONDS = 43200.0
 TRANSCRIPT_TAIL_BYTES = 524288
+TRANSCRIPT_BACKSCAN_CHUNK_BYTES = 1048576
+TRANSCRIPT_MAX_BACKSCAN_BYTES = 33554432
 SUBAGENT_HEAD_BYTES = 16384
 MAX_SCAN_DEPTH = 8
 HOOK_PRETOOL_HARD_CAP_SECONDS = 8.5  # Leave >= 1.5s headroom before 10s hooks.json timeout
@@ -4218,6 +4220,76 @@ def _clip_message(text: str, limit: int) -> str:
     return t[:head_len].rstrip() + "\n...\n" + t[-tail_len:].lstrip()
 
 
+_TRANSCRIPT_RELEVANT_LINE_RE = re.compile(
+    rb'(?:user_input|planner_response|context_summary|"role"|\\u00)',
+    re.IGNORECASE,
+)
+
+
+def _read_fd_range(fd: int, start: int, end: int) -> bytes:
+    """Read byte range `[start, end)` from an open file descriptor."""
+    if end <= start:
+        return b""
+    os.lseek(fd, start, os.SEEK_SET)
+    remaining = end - start
+    parts: list[bytes] = []
+    while remaining > 0:
+        data = os.read(fd, min(262144, remaining))
+        if not data:
+            break
+        parts.append(data)
+        remaining -= len(data)
+    return b"".join(parts)
+
+
+def _parse_transcript_entry_line(line: str) -> tuple[str | None, str, str]:
+    """Parse one transcript JSONL line into `(role, cleaned_text, context_summary)`."""
+    line = line.strip()
+    if not line:
+        return None, "", ""
+    try:
+        obj = json.loads(line)
+    except Exception:
+        return None, "", ""
+    if not isinstance(obj, dict):
+        return None, "", ""
+
+    entry_type = str(obj.get("type", "") or "").upper()
+    entry_role = str(obj.get("role", "") or "").lower()
+
+    if entry_type == "USER_INPUT" or (not entry_type and entry_role == "user"):
+        raw_text = _extract_entry_text(obj)
+        if not raw_text:
+            return None, "", ""
+        req_matches = _USER_REQUEST_RE.findall(raw_text)
+        if req_matches:
+            cleaned = "\n".join(m.strip() for m in req_matches if m.strip()).strip()
+            if cleaned:
+                return "user", cleaned, ""
+            return None, "", ""
+        context_summary = ""
+        sum_match = _CONTEXT_SUMMARY_RE.search(raw_text)
+        if sum_match:
+            s_txt = sum_match.group(1).strip()
+            if s_txt:
+                context_summary = s_txt[-800:]
+        if "<SYSTEM_MESSAGE>" in raw_text or "<CONTEXT_SUMMARY>" in raw_text:
+            return None, "", context_summary
+        cleaned = raw_text.strip()
+        if cleaned:
+            return "user", cleaned, context_summary
+        return None, "", context_summary
+    elif entry_type == "PLANNER_RESPONSE" or (
+        not entry_type and entry_role in ("assistant", "model")
+    ):
+        raw_text = _extract_entry_text(obj)
+        if raw_text:
+            cleaned = raw_text.strip()
+            if cleaned:
+                return "assistant", cleaned, ""
+    return None, "", ""
+
+
 def _parse_transcript_tail_turns(
     lines: list[str],
 ) -> tuple[list[str], list[str], str]:
@@ -4226,49 +4298,158 @@ def _parse_transcript_tail_turns(
     context_summary = ""
 
     for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except Exception:
-            continue
-        if not isinstance(obj, dict):
-            continue
-
-        entry_type = str(obj.get("type", "") or "").upper()
-        entry_role = str(obj.get("role", "") or "").lower()
-
-        if entry_type == "USER_INPUT" or (not entry_type and entry_role == "user"):
-            raw_text = _extract_entry_text(obj)
-            if not raw_text:
-                continue
-            req_matches = _USER_REQUEST_RE.findall(raw_text)
-            if req_matches:
-                cleaned = "\n".join(m.strip() for m in req_matches if m.strip()).strip()
-                if cleaned:
-                    user_messages.append(cleaned)
-            else:
-                sum_match = _CONTEXT_SUMMARY_RE.search(raw_text)
-                if sum_match:
-                    s_txt = sum_match.group(1).strip()
-                    if s_txt:
-                        context_summary = s_txt[-800:]
-                if "<SYSTEM_MESSAGE>" in raw_text or "<CONTEXT_SUMMARY>" in raw_text:
-                    continue
-                cleaned = raw_text.strip()
-                if cleaned:
-                    user_messages.append(cleaned)
-        elif entry_type == "PLANNER_RESPONSE" or (
-            not entry_type and entry_role in ("assistant", "model")
-        ):
-            raw_text = _extract_entry_text(obj)
-            if raw_text:
-                cleaned = raw_text.strip()
-                if cleaned:
-                    assistant_replies.append(cleaned)
+        role, cleaned, summary = _parse_transcript_entry_line(line)
+        if summary:
+            context_summary = summary
+        if role == "user":
+            user_messages.append(cleaned)
+        elif role == "assistant":
+            assistant_replies.append(cleaned)
 
     return user_messages, assistant_replies, context_summary
+
+
+def _scan_transcript_turns_backwards(
+    path: str,
+    *,
+    initial_bytes: int | None = None,
+    chunk_bytes: int | None = None,
+    max_scan_bytes: int | None = None,
+    min_user_turns: int = 5,
+) -> tuple[list[tuple[str, str, int]], str, bool]:
+    """Scan `transcript.jsonl` backwards in chunks until enough turns are collected.
+
+    Returns `(chronological_events, latest_context_summary, reached_bof)` where
+    each event is `(role, cleaned_text, line_offset)` with zero dropped or
+    duplicated lines across chunk boundaries, including single lines larger than
+    `chunk_bytes`.
+    """
+    eff_max = max(
+        1,
+        TRANSCRIPT_MAX_BACKSCAN_BYTES if max_scan_bytes is None else max_scan_bytes,
+    )
+    eff_init = min(
+        max(1, TRANSCRIPT_TAIL_BYTES if initial_bytes is None else initial_bytes),
+        eff_max,
+    )
+    step_sz = max(
+        1,
+        TRANSCRIPT_BACKSCAN_CHUNK_BYTES if chunk_bytes is None else chunk_bytes,
+    )
+
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return [], "", True
+
+    try:
+        size = os.fstat(fd).st_size
+        if size <= 0:
+            return [], "", True
+
+        end_offset = size
+        scan_end = size
+        min_start_floor = max(0, size - eff_max)
+        first_chunk = True
+        carry_parts: list[bytes] = []
+
+        chunks_events_rev: list[list[tuple[str, str, int]]] = []
+        latest_context_summary = ""
+        user_count = 0
+        seen_latest_user = False
+        has_assistant_before_latest_user = False
+
+        while scan_end > min_start_floor and end_offset > min_start_floor:
+            if first_chunk:
+                target_start = max(min_start_floor, scan_end - eff_init)
+                first_chunk = False
+            else:
+                target_start = max(min_start_floor, scan_end - step_sz)
+
+            if target_start >= scan_end:
+                break
+
+            if target_start == 0:
+                buf = _read_fd_range(fd, 0, scan_end)
+                if not buf:
+                    break
+                first_complete_offset = 0
+                new_raw_slice = buf
+            else:
+                buf = _read_fd_range(fd, target_start - 1, scan_end)
+                if len(buf) <= 1:
+                    break
+                if buf[0:1] == b"\n":
+                    first_complete_offset = target_start
+                    new_raw_slice = buf[1:]
+                else:
+                    nl = buf.find(b"\n", 1)
+                    if nl == -1 or (not carry_parts and nl == len(buf) - 1):
+                        if target_start <= min_start_floor:
+                            break
+                        carry_parts.append(buf[1:])
+                        scan_end = target_start
+                        continue
+                    first_complete_offset = target_start + nl
+                    new_raw_slice = buf[nl + 1 :]
+
+            if carry_parts:
+                carry_parts.append(new_raw_slice)
+                raw_slice = b"".join(reversed(carry_parts))
+                carry_parts.clear()
+            else:
+                raw_slice = new_raw_slice
+
+            chunk_events: list[tuple[str, str, int]] = []
+            chunk_summary = ""
+            cur_offset = first_complete_offset
+            for raw_line in raw_slice.split(b"\n"):
+                line_offset = cur_offset
+                cur_offset += len(raw_line) + 1
+                if not raw_line:
+                    continue
+                if not _TRANSCRIPT_RELEVANT_LINE_RE.search(raw_line):
+                    continue
+                role, cleaned, summary = _parse_transcript_entry_line(
+                    raw_line.decode("utf-8", errors="replace")
+                )
+                if summary:
+                    chunk_summary = summary
+                if role is not None:
+                    chunk_events.append((role, cleaned, line_offset))
+
+            if chunk_events:
+                chunks_events_rev.append(chunk_events)
+                for role, _, _ in reversed(chunk_events):
+                    if role == "user":
+                        user_count += 1
+                        seen_latest_user = True
+                    elif role == "assistant" and seen_latest_user:
+                        has_assistant_before_latest_user = True
+
+            if not latest_context_summary and chunk_summary:
+                latest_context_summary = chunk_summary
+
+            end_offset = first_complete_offset
+            scan_end = first_complete_offset
+
+            if end_offset <= min_start_floor or end_offset == 0:
+                break
+            if user_count >= min_user_turns and has_assistant_before_latest_user:
+                break
+        reached_bof = end_offset == 0
+    except OSError:
+        return [], "", True
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    chronological_events: list[tuple[str, str, int]] = []
+    for evs in reversed(chunks_events_rev):
+        chronological_events.extend(evs)
+    return chronological_events, latest_context_summary, reached_bof
 
 
 def _extract_subagent_task_brief(transcript_path: str) -> str:
@@ -4360,9 +4541,9 @@ def read_conversation_context(
         and root_conversation_id != conversation_id
     )
 
-    recent_user_raw: list[str] = []
-    recent_assistant_raw: list[str] = []
+    events: list[tuple[str, str, int]] = []
     context_summary = ""
+    reached_bof = True
     subagent_task_brief = ""
 
     if transcript_path and os.path.isfile(transcript_path):
@@ -4372,24 +4553,56 @@ def read_conversation_context(
                 transcript_path, conversation_id, root_conversation_id
             )
             if parent_path and os.path.isfile(parent_path):
-                parent_lines = _read_file_tail_lines(parent_path, TRANSCRIPT_TAIL_BYTES)
-                recent_user_raw, recent_assistant_raw, context_summary = (
-                    _parse_transcript_tail_turns(parent_lines)
+                events, context_summary, reached_bof = _scan_transcript_turns_backwards(
+                    parent_path,
+                    initial_bytes=TRANSCRIPT_TAIL_BYTES,
+                    chunk_bytes=TRANSCRIPT_BACKSCAN_CHUNK_BYTES,
+                    max_scan_bytes=TRANSCRIPT_MAX_BACKSCAN_BYTES,
                 )
         else:
-            tail_lines = _read_file_tail_lines(transcript_path, TRANSCRIPT_TAIL_BYTES)
-            recent_user_raw, recent_assistant_raw, context_summary = (
-                _parse_transcript_tail_turns(tail_lines)
+            events, context_summary, reached_bof = _scan_transcript_turns_backwards(
+                transcript_path,
+                initial_bytes=TRANSCRIPT_TAIL_BYTES,
+                chunk_bytes=TRANSCRIPT_BACKSCAN_CHUNK_BYTES,
+                max_scan_bytes=TRANSCRIPT_MAX_BACKSCAN_BYTES,
             )
 
+    flushed_users = [txt for role, txt, _ in events if role == "user"]
     clean_lui = _clean_human_last_user_input(last_user_input)
     lui_is_stop = _has_explicit_stop_intent(clean_lui) if clean_lui else False
+    oob_user_fallback = False
     if clean_lui:
         if lui_is_stop:
-            if not recent_user_raw or clean_lui != recent_user_raw[-1]:
-                recent_user_raw.append(clean_lui)
-        elif clean_lui not in recent_user_raw[-3:]:
-            recent_user_raw.append(clean_lui)
+            if not flushed_users or clean_lui != flushed_users[-1]:
+                events.append(("user", clean_lui, -1))
+        elif not flushed_users:
+            if not reached_bof:
+                events.insert(0, ("user", clean_lui, -1))
+                oob_user_fallback = True
+            else:
+                events.append(("user", clean_lui, -1))
+        elif (
+            not _has_explicit_stop_intent(flushed_users[-1])
+            and events
+            and events[-1][0] == "assistant"
+            and clean_lui != flushed_users[-1]
+        ):
+            events.append(("user", clean_lui, -1))
+
+    recent_user_raw = [txt for role, txt, _ in events if role == "user"]
+
+    u_last_idx = -1
+    for idx_e in range(len(events) - 1, -1, -1):
+        if events[idx_e][0] == "user":
+            u_last_idx = idx_e
+            break
+    if u_last_idx >= 0:
+        proposals_before_latest_user = [
+            txt for role, txt, _ in events[:u_last_idx] if role == "assistant"
+        ]
+        recent_assistant_raw = proposals_before_latest_user[-2:]
+    else:
+        recent_assistant_raw = []
 
     if not recent_user_raw and context_summary:
         recent_user_raw = [f"[Context Summary] {context_summary}"]
@@ -4398,10 +4611,18 @@ def read_conversation_context(
         lui_is_stop or (recent_user_raw and _has_explicit_stop_intent(recent_user_raw[-1]))
     )
 
-    if recent_user_raw or subagent_task_brief:
+    last_5 = recent_user_raw[-5:]
+    if not oob_user_fallback and (last_5 or subagent_task_brief):
+        u_last_anchor = (
+            str(events[u_last_idx][2])
+            if u_last_idx >= 0 and events[u_last_idx][2] >= 0
+            else "lui"
+        )
         hash_basis = (
-            f"{len(recent_user_raw)}\0"
-            + "\n".join(recent_user_raw[-5:])
+            f"{u_last_anchor}\0{len(last_5)}\0"
+            + "\n".join(last_5)
+            + "\0"
+            + "\n".join(recent_assistant_raw)
             + "\0"
             + subagent_task_brief
         )
@@ -4409,13 +4630,12 @@ def read_conversation_context(
     else:
         latest_user_turn_hash = ""
 
-    last_5 = recent_user_raw[-5:]
     clipped_users: list[str] = []
     for idx_u, msg in enumerate(last_5):
         limit = 1600 if idx_u == len(last_5) - 1 else 800
         clipped_users.append(_clip_message(msg, limit))
 
-    clipped_assistant = [_clip_message(msg, 700) for msg in recent_assistant_raw[-2:]]
+    clipped_assistant = [_clip_message(msg, 700) for msg in recent_assistant_raw]
     clipped_brief = subagent_task_brief[:1000]
 
     return {
