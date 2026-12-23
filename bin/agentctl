@@ -13,6 +13,12 @@ from pathlib import Path
 KIT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(KIT_ROOT / "lib"))
 
+from agentkit.agy_auto import (  # noqa: E402
+    agy_auto_status,
+    apply_install as agy_auto_apply,
+    default_paths_for_home as agy_auto_default_paths,
+    rollback_install as agy_auto_rollback,
+)
 from agentkit.autosync import auto_sync_status, disable_auto_sync, enable_auto_sync  # noqa: E402
 from agentkit.doctor import run_config_audit, run_doctor, run_privacy_check  # noqa: E402
 from agentkit.handoff import generate_handoff  # noqa: E402
@@ -77,6 +83,19 @@ def main(argv: list[str] | None = None) -> int:
     p_as_dis = auto_sub.add_parser("disable", parents=[common], help="Disable per-host background auto-sync scheduler")
     p_as_dis.add_argument("--remove-hooks", action="store_true", help="Also remove managed auto-sync Git hooks from ~/.agent-kit/.git/hooks")
     p_as_dis.add_argument("--json", action="store_true")
+
+    p_agy = sub.add_parser("agy-auto", parents=[common], help="Manage Antigravity (AGY) intent-aware Auto Mode classifier hook")
+    agy_sub = p_agy.add_subparsers(dest="agy_cmd", required=True)
+    p_agy_st = agy_sub.add_parser("status", parents=[common], help="Inspect Antigravity Auto Mode hook, settings, and provider status")
+    p_agy_st.add_argument("--json", action="store_true")
+    p_agy_ap = agy_sub.add_parser("apply", parents=[common], help="Install or update Antigravity Auto Mode hook, hooks.json, and settings.json")
+    p_agy_ap.add_argument("--dry-run", action="store_true", help="Preview changes without modifying any files")
+    p_agy_ap.add_argument("--fallback-file", help="Optional fallback provider JSON file to merge into agy-classifier.json")
+    p_agy_ap.add_argument("--backup-root", help="Optional backup directory root (defaults to ~/.config/agent-kit/backups/agy-auto)")
+    p_agy_ap.add_argument("--json", action="store_true")
+    p_agy_rb = agy_sub.add_parser("rollback", parents=[common], help="Restore Antigravity Auto Mode files from a manifest-verified backup directory")
+    p_agy_rb.add_argument("backup_dir", help="Timestamped backup directory created by 'agentctl agy-auto apply'")
+    p_agy_rb.add_argument("--json", action="store_true")
 
     p_doc = sub.add_parser("doctor", parents=[common], help="Run 6 role-aware environment health checks")
     p_doc.add_argument("--role", help="Host role profile override")
@@ -241,6 +260,109 @@ def main(argv: list[str] | None = None) -> int:
                     print(json.dumps(res, ensure_ascii=False, indent=2))
                 else:
                     print(f"[agentctl auto-sync disable] platform={res['platform']} scheduler_disabled={res['scheduler_disabled']} removed_hooks={res['removed_hooks']}")
+                return 0
+
+        if args.cmd == "agy-auto":
+            paths = agy_auto_default_paths(home, local_dir)
+            if args.agy_cmd == "status":
+                st = agy_auto_status(home=home, local_dir=local_dir, hook_src_path=paths["hook_src_path"])
+                if args.json:
+                    print(json.dumps(st, ensure_ascii=False, indent=2))
+                else:
+                    overall = "OK" if st["ok"] else "WARN"
+                    events_lbl = ", ".join(st["registered_events"]) or "none"
+                    print(
+                        f"[agentctl agy-auto status] overall={overall} installed={st['installed']} "
+                        f"up_to_date={st['hook_up_to_date']} ask_rules={st['settings_ask_count']} events=[{events_lbl}]"
+                    )
+                    print(
+                        f"  hook_sha256: installed={st['hook_sha256_short'] or 'missing'} "
+                        f"source={st['source_sha256_short'] or 'missing'}"
+                    )
+                    if st["providers"]:
+                        for prov in st["providers"]:
+                            en_lbl = "on" if prov["enabled"] else "off"
+                            key_lbl = "key=set" if prov["has_api_key"] else "key=empty"
+                            print(
+                                f"  provider: {prov['name']} ({en_lbl}) model={prov['model']} "
+                                f"url={prov['base_url']} timeout={prov['timeout_seconds']}s {key_lbl} breaker={prov['breaker_state']}"
+                            )
+                    else:
+                        print("  providers: none configured (create ~/.config/agent-kit/local/agy-classifier.json with mode 0600)")
+                    for iss in st.get("issues") or []:
+                        print(f"  ! {iss}", file=sys.stderr)
+                return 0 if st["ok"] else 1
+
+            if args.agy_cmd == "apply":
+                backup_root = (
+                    Path(args.backup_root).expanduser().resolve()
+                    if args.backup_root
+                    else paths["backup_root"]
+                )
+                if args.fallback_file:
+                    fb_path: Path | None = Path(args.fallback_file).expanduser().resolve()
+                    if not fb_path.is_file():
+                        raise FileNotFoundError(f"Fallback provider file not found: {fb_path}")
+                else:
+                    cand_fb = paths["openrouter_fallback_path"]
+                    fb_path = cand_fb if cand_fb.is_file() else None
+
+                res = agy_auto_apply(
+                    settings_path=paths["settings_path"],
+                    hooks_json_path=paths["hooks_json_path"],
+                    hook_bin_path=paths["hook_bin_path"],
+                    hook_src_path=paths["hook_src_path"],
+                    backup_root=backup_root,
+                    classifier_config_path=paths["classifier_config_path"],
+                    openrouter_fallback_path=fb_path,
+                    explicit_fallback=bool(args.fallback_file),
+                    home=home,
+                    local_dir=local_dir,
+                    dry_run=bool(args.dry_run),
+                )
+                if args.json:
+                    print(json.dumps(res, ensure_ascii=False, indent=2))
+                else:
+                    mode_lbl = " (dry-run)" if args.dry_run else ""
+                    ss = res["settings_summary"]
+                    print(
+                        f"[agentctl agy-auto apply]{mode_lbl} ask={ss['ask_count_before']}->{ss['ask_count_after']} "
+                        f"allow={ss['allow_count_before']}->{ss['allow_count_after']} "
+                        f"deny={ss['deny_count_before']}->{ss['deny_count_after']} "
+                        f"events={','.join(res['registered_events'])}"
+                    )
+                    if res.get("backup_dir"):
+                        print(f"  backup: {res['backup_dir']}")
+                    fb_sum = res.get("fallback_summary") or {}
+                    if fb_sum.get("merged"):
+                        print(
+                            f"  fallback: merged {fb_sum['fallback_name']} "
+                            f"(model={fb_sum['fallback_model']}, url={fb_sum['fallback_base_url']}, "
+                            f"enabled={fb_sum['fallback_enabled']})"
+                        )
+                    if not args.dry_run:
+                        print(
+                            "  note: restart or '--resume' any already-running 'agy' CLI sessions "
+                            "so updated settings.json and hooks.json take effect."
+                        )
+                return 0
+
+            if args.agy_cmd == "rollback":
+                bak_dir = Path(args.backup_dir).expanduser().resolve()
+                res = agy_auto_rollback(
+                    backup_dir=bak_dir,
+                    settings_path=paths["settings_path"],
+                    hooks_json_path=paths["hooks_json_path"],
+                    hook_bin_path=paths["hook_bin_path"],
+                    classifier_config_path=paths["classifier_config_path"],
+                    backup_root=bak_dir.parent,
+                )
+                if args.json:
+                    print(json.dumps(res, ensure_ascii=False, indent=2))
+                else:
+                    print(f"[agentctl agy-auto rollback] restored {len(res['restored_files'])} target(s) from {res['restored_from']}")
+                    for item in res["restored_files"]:
+                        print(f"  - {item}")
                 return 0
 
         if args.cmd == "doctor":

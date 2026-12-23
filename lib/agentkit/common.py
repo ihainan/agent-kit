@@ -18,6 +18,14 @@ import time
 from pathlib import Path
 from typing import Any, Iterator
 
+_CN_CRED_METRIC_SUFFIX = (
+    r"(?:数|数量|桶|限额|消耗|上限|预算|配额|额度|总额|余量|余额|阈值|计数|统计|单价|价格|倍率|权重|"
+    r"路径|文件|目录|模块|策略|校验|管理|类型|格式|长度|规则|要求|强度|过期|有效期|超时|次数|窗口|"
+    r"列表|名称|字段|参数|说明|配置|状态|版本|编号|端口|为空|不为空)"
+)
+_CN_CRED_VAL_CHAR = r"[^\s,，。;；'\"`)\]\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]"
+_CN_CRED_SEP_VAL_CHAR = r"[^\s,，。;；'\"`)\]]"
+
 SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
     (re.compile(r"(?<![A-Za-z0-9])(sk-ant-[A-Za-z0-9_-]{8})[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])"), r"\1***"),
@@ -34,7 +42,31 @@ SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{12,}"), r"\1***"),
     (re.compile(r'(?i)("(?:[A-Za-z0-9_-]{0,48}?(?:api[_-]?key|token|secret|password|passwd|cookie|authorization|credential|private[_-]?key))"\s*:\s*")([^"\r\n]{6,})(")'), r"\1***\3"),
     (re.compile(r"(?i)(?<![A-Za-z0-9_-])((?:[A-Za-z0-9_-]{0,48}?(?:api[_-]?key|token|secret|password|passwd|cookie|credential|private[_-]?key))\s*[:=]\s*['\"]?)([^\s'\"&;,]{8,})"), r"\1***"),
-    (re.compile(r"((?:密码|口令)\s*(?:是|为|[:：])\s*)([^\s,，。;；'\"`]{6,48})"), r"\1***"),
+    (
+        re.compile(
+            r"((?:密码|口令|令牌|密钥|秘钥)(?!\s*"
+            + _CN_CRED_METRIC_SUFFIX
+            + r")(?:(?!"
+            + _CN_CRED_METRIC_SUFFIX
+            + r")[\u4e00-\u9fff \t]){0,8}?(?:[:：=]|是|为)\s*)"
+            r"(?!(?i:true|false|null|none)\b)(?!(?:~|\.\.?)/|/)(?![(\[])(?!(?i:https?|ftp|ssh|file)://)(?!--[a-z])"
+            r"(?=" + _CN_CRED_SEP_VAL_CHAR + r"*[A-Za-z0-9])"
+            + _CN_CRED_SEP_VAL_CHAR
+            + r"{3,512}"
+        ),
+        r"\1***",
+    ),
+    (
+        re.compile(
+            r"((?:密码|口令|令牌|密钥|秘钥)[ \t]+)"
+            r"(?!(?i:true|false|null|none|is|are|and|or|for|in|on|to|of|with|by)\b)"
+            r"(?!(?:~|\.\.?)/|/)(?![(\[])(?!(?i:https?|ftp|ssh|file)://)(?!--[a-z])"
+            r"(?=" + _CN_CRED_VAL_CHAR + r"*[A-Za-z0-9])"
+            + _CN_CRED_VAL_CHAR
+            + r"{4,512}"
+        ),
+        r"\1***",
+    ),
     (re.compile(r"((?:认证|登录)[^。\r\n]{0,16}?[,，:：]\s*[A-Za-z0-9_.@-]{3,32}\s*[,，/]\s*)(?=[A-Za-z0-9!@#$%^&*_+=.-]*[A-Za-z])(?=[A-Za-z0-9!@#$%^&*_+=.-]*\d)[A-Za-z0-9!@#$%^&*_+=.-]{8,48}"), r"\1***"),
 ]
 

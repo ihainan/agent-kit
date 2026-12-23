@@ -25,6 +25,7 @@ Zero-dependency configuration compiler, environment auditor, and cross-agent ses
 </picture>
 
 - **Multi-host role profiles and configuration hygiene**: Adapts `$HOME`, non-interactive `PATH`, build cache paths, and proxy bypass rules across Linux servers and macOS workstations (`dev-primary`, `macos`, `k8s-ops`, `sandbox`, `office-vm`, `inference`), backed by `agentctl doctor`, `agentctl audit`, `agentctl purge-auth`, and `agentctl privacy-check`.
+- **Intent-aware Antigravity Auto Mode classifier hook (`agentctl agy-auto`)**: Optional Claude-Code-style `PreToolUse` + `PostToolUse` command safety classifier for Antigravity (`agy`) with multi-turn `transcript.jsonl` context, fine-grained `:ro`/`:rw` non-composable session grants, `PostToolUse` confirmation learning, early persistent stop-intent revocation, and an ordered multi-provider LLM fallback chain with per-provider circuit breakers and transactional backup/rollback.
 
 | Agent | Global Rules | Project Rules | Skills Discovery | MCP Configuration | Session History Store |
 | --- | --- | --- | --- | --- | --- |
@@ -82,6 +83,12 @@ agentctl memory link --file ~/.agents/memory/workspace/MEMORY.md --entry "- [Top
 # Audit or scrub local agent credentials before decommissioning a shared machine
 agentctl purge-auth
 
+# Inspect, apply, or roll back the optional Antigravity intent-aware Auto Mode hook
+agentctl agy-auto status
+agentctl agy-auto apply --dry-run
+agentctl agy-auto apply
+agentctl agy-auto rollback ~/.config/agent-kit/backups/agy-auto/<timestamp>-claude-auto
+
 # Verify zero secrets, private IPs, user paths, or deny-listed terms before git push
 agentctl privacy-check
 ```
@@ -107,7 +114,7 @@ Repository layout (`~/.agent-kit/`):
 
 Untracked local isolation directories (never committed to Git):
 
-- `~/.config/agent-kit/local/` (`0700`): Optional machine-private rules (`rules/GLOBAL.local.md`), host overrides (`host.json`), and custom `privacy-deny.txt` patterns.
+- `~/.config/agent-kit/local/` (`0700`): Optional machine-private rules (`rules/GLOBAL.local.md`), host overrides (`host.json`), Antigravity Auto Mode classifier provider & topology config (`agy-classifier.json`, `0600`), and custom `privacy-deny.txt` patterns.
 - `~/.config/agent-secrets/` (`0700` directory, `0600` files): Local API credentials (`tavily.env`, `notion.env`, `handoff-llm.env`) read on demand by CLI skills.
 - `~/.config/agent-kit/backups/` (`0700`): Timestamped backups created automatically before atomic file replacement or `--clean-gemini` cleanup.
 

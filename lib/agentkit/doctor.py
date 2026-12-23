@@ -13,6 +13,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from .agy_auto import _validate_hook_event_registration
 from .common import (
     SECRET_PATTERNS,
     compute_no_proxy,
@@ -258,6 +259,16 @@ def run_doctor(kit_root: Path, *, home: Path, local_dir: Path, role: str | None 
                 fst = sf.lstat()
                 if fst.st_uid != uid or stat.S_IMODE(fst.st_mode) != 0o600:
                     perm_issues.append(f"Protected file {sf} mode {oct(stat.S_IMODE(fst.st_mode))} must be 0600")
+    for cf_name in ("agy-classifier.json", "agy-openrouter-fallback.json"):
+        cf = local_dir / cf_name
+        if not cf.exists() and not cf.is_symlink():
+            continue
+        if cf.is_symlink():
+            perm_issues.append(f"Protected file {cf} must not be a symlink")
+        elif cf.is_file():
+            fst = cf.lstat()
+            if fst.st_uid != uid or stat.S_IMODE(fst.st_mode) != 0o600:
+                perm_issues.append(f"Protected file {cf} mode {oct(stat.S_IMODE(fst.st_mode))} must be 0600")
     if perm_issues:
         record("credential_permissions", "fail", "; ".join(perm_issues))
     else:
@@ -631,6 +642,66 @@ def run_config_audit(
                             f"技能软链 '{entry}' 绕行指向另一 CLI 目录 ({raw_target})，应直指公共目录 '{peer}'",
                             f"ln -sfn \"{peer}\" \"{entry}\"",
                         )
+
+    # --- G4. Antigravity Auto Mode hook & settings consistency ---
+    if "agy" in active_agents:
+        agy_hooks_p = home / ".gemini" / "config" / "hooks.json"
+        if agy_hooks_p.is_file():
+            try:
+                agy_hooks_obj = json.loads(agy_hooks_p.read_text(encoding="utf-8"))
+            except Exception as exc:
+                add(
+                    "error",
+                    "global",
+                    "agy_hooks_json_invalid",
+                    str(agy_hooks_p),
+                    f"解析 {agy_hooks_p} 失败: {exc}",
+                    "检查 JSON 语法或运行 'agentctl agy-auto apply' 修复",
+                )
+                agy_hooks_obj = None
+            clf_entry = agy_hooks_obj.get("agy-3layer-classifier") if isinstance(agy_hooks_obj, dict) else None
+            if isinstance(clf_entry, dict) and clf_entry.get("enabled") is True:
+                agy_settings_p = home / ".gemini" / "antigravity-cli" / "settings.json"
+                if agy_settings_p.is_file():
+                    try:
+                        agy_settings_obj = json.loads(agy_settings_p.read_text(encoding="utf-8"))
+                        perms = agy_settings_obj.get("permissions") if isinstance(agy_settings_obj, dict) else None
+                        ask_rules = perms.get("ask") if isinstance(perms, dict) else None
+                        if isinstance(ask_rules, list) and len(ask_rules) > 0:
+                            add(
+                                "warn",
+                                "global",
+                                "agy_auto_ask_nonempty",
+                                str(agy_settings_p),
+                                f"已启用 agy-3layer-classifier，但 settings.json 仍存在 {len(ask_rules)} 条静态 permissions.ask 规则（Ask 优先级高于 Hook 会导致重复弹窗）",
+                                "agentctl agy-auto apply",
+                            )
+                    except Exception as exc:
+                        add(
+                            "error",
+                            "global",
+                            "agy_settings_json_invalid",
+                            str(agy_settings_p),
+                            f"解析 {agy_settings_p} 失败: {exc}",
+                            "检查 JSON 语法或从 ~/.config/agent-kit/backups/agy-auto 恢复",
+                        )
+                hook_bin_p = home / ".gemini" / "config" / "hooks" / "classifier_hook.py"
+                missing_parts: list[str] = []
+                if not hook_bin_p.is_file():
+                    missing_parts.append(f"缺少钩子脚本 {hook_bin_p}")
+                for ev in ("PreToolUse", "PostToolUse"):
+                    ev_ok, ev_err = _validate_hook_event_registration(clf_entry, ev, hook_bin_p)
+                    if not ev_ok:
+                        missing_parts.append(ev_err or f"hooks.json 缺少 {ev} 事件注册")
+                if missing_parts:
+                    add(
+                        "warn",
+                        "global",
+                        "agy_auto_hook_incomplete",
+                        str(agy_hooks_p),
+                        f"agy-3layer-classifier 配置不完整：{'；'.join(missing_parts)}",
+                        "agentctl agy-auto apply",
+                    )
 
     # --- P1..P3. Workspace, Repo & Subdirectory Rule Hierarchy Audit ---
     ws_roots: list[Path] = [Path(d).resolve() for d in (profile.get("workspace_dirs") or []) if Path(d).is_dir()]

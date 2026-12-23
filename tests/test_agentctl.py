@@ -793,6 +793,41 @@ class AgentKitTests(unittest.TestCase):
         disable_auto_sync(fake_kit, home=self.home, remove_hooks=True, platform_override="darwin", skip_scheduler_exec=True)
         self.assertFalse(plist_p.exists())
 
+    def test_chinese_freetext_credential_masking(self) -> None:
+        import time as _time
+
+        cases_must_redact = [
+            ("1. 请使用 sudo 密码 FakeSudo99! 2. 群机器人的区别", "FakeSudo99!"),
+            ("请使用 sudo 密码 pw99x 继续执行", "pw99x"),
+            ("这个令牌是否可用：tok_demo_abc123", "tok_demo_abc123"),
+            ("帮忙看下访问密钥是否有效: ak_short99", "ak_short99"),
+            ("测试秘钥如下：SecKey_77", "SecKey_77"),
+            ("服务器口令 Admin888，请登录核对", "Admin888"),
+            ("密钥是mySecretVal12，注意保密", "mySecretVal12"),
+            ("密码 是 FakePass99", "FakePass99"),
+            ("口令 ：Tok_abc123", "Tok_abc123"),
+            ("密码是星云Abc99", "星云Abc99"),
+            ("口令: x9Z", "x9Z"),
+            ("令牌：tok_" + "a" * 196, "tok_" + "a" * 196),
+        ]
+        for raw, secret_val in cases_must_redact:
+            masked = mask_secrets(raw)
+            self.assertNotIn(secret_val, masked, f"Failed to mask {secret_val!r} in {raw!r} -> {masked!r}")
+
+        cases_must_preserve = [
+            "令牌数量: 1200, 令牌预算: 4096",
+            "密钥路径: ~/.config/test/key.pem, 密钥文件: /tmp/demo.pub",
+            "密码错误，令牌已过期，密钥管理模块正常",
+            "允许密钥为空: true, 密码校验: false",
+            "令牌 (Token) 与密钥 [Secret] 参数 --token 文档 https://example.com/docs",
+        ]
+        for safe_raw in cases_must_preserve:
+            self.assertEqual(mask_secrets(safe_raw), safe_raw)
+
+        t0 = _time.monotonic()
+        _ = mask_secrets(("令牌是否可用" * 2000) + ("A" * 32768))
+        self.assertLess(_time.monotonic() - t0, 0.1, "Chinese credential regex must remain O(N)")
+
 
 if __name__ == "__main__":
     unittest.main()
